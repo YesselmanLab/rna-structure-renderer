@@ -26,10 +26,23 @@ auto trimmed(std::string_view text) -> std::string_view {
     return text.substr(first, text.find_last_not_of(spaces) - first + 1);
 }
 
+/** Returns where the first comma outside [ ] and ( ) is, or npos. */
+auto find_separating_comma(std::string_view text) -> std::size_t {
+    int depth = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (c == '[' || c == '(') ++depth;
+        if (c == ']' || c == ')') --depth;
+        if (c == ',' && depth <= 0) return i;
+    }
+    return std::string_view::npos;
+}
+
 /**
  * Splits the text after a command name at commas into at most @p max_count
  * arguments; the last one keeps any further commas, since it is the
- * selection and selections may contain them.
+ * selection and selections may contain them. A comma inside brackets, as
+ * in the vector [1, 0, 0], does not split.
  */
 auto split_arguments(std::string_view text, std::size_t max_count)
     -> Arguments {
@@ -38,7 +51,7 @@ auto split_arguments(std::string_view text, std::size_t max_count)
     while (!text.empty()) {
         const bool is_last = arguments.size() + 1 == max_count;
         const std::size_t comma =
-            is_last ? std::string_view::npos : text.find(',');
+            is_last ? std::string_view::npos : find_separating_comma(text);
         arguments.emplace_back(trimmed(text.substr(0, comma)));
         text = comma == std::string_view::npos
                    ? std::string_view{}
@@ -70,6 +83,30 @@ auto to_number(std::string_view text, const char* what) -> float {
         throw std::invalid_argument("'" + copy + "' is not " + what);
     }
     return number;
+}
+
+/** Reads "[x, y, z]" (the brackets are optional). */
+auto to_vector(std::string_view text) -> Vec3 {
+    const bool has_brackets =
+        text.size() >= 2 && text.front() == '[' && text.back() == ']';
+    if (has_brackets) text = text.substr(1, text.size() - 2);
+    const Arguments numbers = split_arguments(text, 4);
+    if (numbers.size() != 3) {
+        throw std::invalid_argument(
+            "a vector is three numbers, such as [10, 0, 0]");
+    }
+    return {to_number(numbers[0], "a number"),
+            to_number(numbers[1], "a number"),
+            to_number(numbers[2], "a number")};
+}
+
+/** Returns @p degrees about the axis called x, y or z. */
+auto turn_about(std::string_view axis, float degrees) -> Vec3 {
+    if (axis != "x" && axis != "y" && axis != "z") {
+        throw std::invalid_argument("the axis must be x, y or z");
+    }
+    return {axis == "x" ? degrees : 0.0F, axis == "y" ? degrees : 0.0F,
+            axis == "z" ? degrees : 0.0F};
 }
 
 auto representation_named(std::string_view name) -> Representation {
@@ -109,9 +146,34 @@ auto deselect(Viewer& viewer, const Arguments& /*arguments*/) -> std::string {
     return "";
 }
 
-auto delete_selection(Viewer& viewer, const Arguments& arguments)
-    -> std::string {
-    viewer.delete_selection(required(arguments, 0, "a selection name"));
+auto delete_named(Viewer& viewer, const Arguments& arguments) -> std::string {
+    viewer.delete_named(
+        required(arguments, 0, "the name of a selection or an object"));
+    return "";
+}
+
+auto disable(Viewer& viewer, const Arguments& arguments) -> std::string {
+    viewer.disable(argument_or(arguments, 0, "all"));
+    return "";
+}
+
+auto enable(Viewer& viewer, const Arguments& arguments) -> std::string {
+    viewer.enable(argument_or(arguments, 0, "all"));
+    return "";
+}
+
+auto translate(Viewer& viewer, const Arguments& arguments) -> std::string {
+    const Vec3 offset = to_vector(required(arguments, 0, "a vector [x, y, z]"));
+    viewer.shift_object(required(arguments, 1, "an object"), offset);
+    return "";
+}
+
+auto rotate(Viewer& viewer, const Arguments& arguments) -> std::string {
+    const std::string_view axis = required(arguments, 0, "an axis: x, y or z");
+    const float degrees =
+        to_number(required(arguments, 1, "an angle"), "an angle in degrees");
+    viewer.turn_object(required(arguments, 2, "an object"),
+                       turn_about(axis, degrees));
     return "";
 }
 
@@ -186,11 +248,8 @@ auto turn(Viewer& viewer, const Arguments& arguments) -> std::string {
     const std::string_view axis = required(arguments, 0, "an axis: x, y or z");
     const float degrees =
         to_number(required(arguments, 1, "an angle"), "an angle in degrees");
-    if (axis != "x" && axis != "y" && axis != "z") {
-        throw std::invalid_argument("the axis must be x, y or z");
-    }
-    viewer.rotate(axis == "x" ? degrees : 0.0F, axis == "y" ? degrees : 0.0F,
-                  axis == "z" ? degrees : 0.0F);
+    const Vec3 turn = turn_about(axis, degrees);
+    viewer.rotate(turn.x, turn.y, turn.z);
     return "";
 }
 
@@ -220,10 +279,14 @@ struct Command {
     std::string (*run)(Viewer&, const Arguments&);
 };
 
-constexpr std::array<Command, 21> command_table = {{
+constexpr std::array<Command, 25> command_table = {{
     {"select", 2, select},
     {"deselect", 1, deselect},
-    {"delete", 1, delete_selection},
+    {"delete", 1, delete_named},
+    {"disable", 1, disable},
+    {"enable", 1, enable},
+    {"translate", 2, translate},
+    {"rotate", 3, rotate},
     {"count_atoms", 1, count_atoms},
     {"show", 2, show},
     {"hide", 2, hide},

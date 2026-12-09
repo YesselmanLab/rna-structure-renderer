@@ -153,6 +153,118 @@ void test_effects() {
           "a zero-width image is rejected");
 }
 
+/** Counts the pixels of exactly @p color. */
+auto count_pixels(const Image& image, Color color) -> int {
+    int count = 0;
+    for (int row = 0; row < image.height; ++row) {
+        for (int column = 0; column < image.width; ++column) {
+            count += same(pixel(image, column, row), color) ? 1 : 0;
+        }
+    }
+    return count;
+}
+
+void test_marks_draw_rings() {
+    Scene scene;
+    scene.radius = 10.0F;
+    scene.spheres.push_back({{-4, 0, 0}, 2.0F, red, 0});
+    scene.spheres.push_back({{4, 0, 0}, 2.0F, blue, 1});
+    Settings settings = flat_settings();
+    settings.selection_highlight = {{0, 255, 0, 255}, 0.0F, 2.0F};
+    settings.hover_highlight = {{255, 255, 0, 255}, 0.5F, 3.0F};
+    const Color green = {0, 255, 0, 255};
+    const Color yellow = {255, 255, 0, 255};
+    Renderer renderer;
+    const Camera camera = camera_20_angstroms();
+
+    const Image& plain = renderer.render(scene, camera, settings);
+    CHECK_EQUAL(count_pixels(plain, green) + count_pixels(plain, yellow), 0,
+                "no marks, no rings");
+
+    scene.atom_marks = {mark_selected, 0};
+    const Image& selected = renderer.render(scene, camera, settings);
+    // Atom 0 spans columns 20-40 on row 50; its ring is 2 pixels wide.
+    CHECK(same(pixel(selected, 18, 50), green) &&
+              same(pixel(selected, 41, 50), green) &&
+              same(pixel(selected, 30, 38), green),
+          "a ring surrounds the selected atom");
+    CHECK(same(pixel(selected, 16, 50), settings.background),
+          "and reaches no farther than its width");
+    CHECK(same(pixel(selected, 30, 50), red),
+          "strength 0 leaves the atom's own color");
+    CHECK(same(pixel(selected, 70, 50), blue) &&
+              same(pixel(selected, 58, 50), settings.background),
+          "the unmarked atom has none");
+
+    scene.atom_marks = {mark_selected, mark_hovered};
+    const Image& both = renderer.render(scene, camera, settings);
+    CHECK(same(pixel(both, 57, 50), yellow), "the hover ring has its width");
+    CHECK(same(pixel(both, 70, 50), mix(blue, yellow, 0.5F)),
+          "strength tints the hovered atom");
+    CHECK(same(pixel(both, 18, 50), green), "each mark keeps its own ring");
+
+    // A ring covers a neighbor that is not marked, in front or behind.
+    scene.spheres.push_back({{-7, 0, 5}, 1.0F, blue, 1});
+    scene.atom_marks = {mark_selected, 0};
+    const Image& covered = renderer.render(scene, camera, settings);
+    CHECK(same(pixel(covered, 19, 50), green),
+          "the ring is drawn over an unmarked neighbor");
+}
+
+void test_projection() {
+    Camera camera = camera_20_angstroms();
+    camera.center = {1, 2, 3};
+    Settings settings = flat_settings();
+    const ImagePoint center = project(camera, settings, {1, 2, 3});
+    CHECK(center.column == 50.0F && center.row == 50.0F && center.depth == 0.0F,
+          "the camera's center lands mid-image");
+    const ImagePoint aside = project(camera, settings, {3, 3, 8});
+    CHECK(aside.column == 60.0F && aside.row == 45.0F && aside.depth == 5.0F,
+          "5 pixels per angstrom; rows run downward");
+    settings.projection = Projection::perspective;
+    CHECK(project(camera, settings, {3, 3, 8}).column > 60.0F,
+          "perspective pushes near points outward");
+}
+
+void test_shapes_from_json() {
+    const Shapes shapes = shapes_from_json(R"({
+        "spheres": [{"center": [0, 0, 0], "radius": 2, "color": "red"}],
+        "cylinders": [{"start": [0, 0, 0], "end": [5, 0, 0], "radius": 0.5,
+                       "color": "#0000ff", "tag": 3}],
+        "cones": [{"base": [5, 0, 0], "tip": [7, 0, 0], "radius": 1}],
+        "triangles": [{"a": [0, 0, 0], "b": [1, 0, 0], "c": [0, 9, 0]}]})");
+    CHECK_EQUAL(shapes.cylinders.size(), 1U, "one cylinder");
+    CHECK_EQUAL(shapes.spheres.size(), 3U, "a cylinder's ends are rounded");
+    CHECK(same(shapes.spheres[0].color, red) && shapes.spheres[0].atom == -1,
+          "a sphere with a color name and no tag");
+    CHECK(same(shapes.cylinders[0].color, blue) &&
+              shapes.cylinders[0].atom == 3 && shapes.spheres[2].atom == 3,
+          "a tag is carried by every part of a shape");
+    CHECK_EQUAL(shapes.triangles.size(), 2U * 24U + 1U,
+                "a cone is a fan of sides and a closing disc");
+
+    Scene scene;
+    add_shapes(scene, shapes);
+    fit_bounds(scene);
+    // Their points run from 0 to 7 in x, -1 to 9 in y and -1 to 1 in z; the
+    // farthest surface from the middle is the sphere's, 2 beyond the origin.
+    const Vec3 middle = {3.5F, 4.0F, 0.0F};
+    CHECK(length(scene.center - middle) < 1e-3F,
+          "bounds cover every kind of shape");
+    CHECK(std::fabs(scene.radius - (length(middle) + 2.0F)) < 1e-3F,
+          "and reach the farthest surface");
+
+    for (const char* bad :
+         {R"({"cubes": []})", R"({"spheres": [{"center": [0, 0, 0]}]})",
+          R"({"spheres": [{"center": [0, 0], "radius": 1}]})",
+          R"({"spheres": [{"center": [0, 0, 0], "radius": 1,
+                                             "colour": "red"}]})",
+          R"({"spheres": {}})", R"([1, 2])"}) {
+        CHECK(testing::rejects([bad] { (void)shapes_from_json(bad); }),
+              std::string("rejected: ") + bad);
+    }
+}
+
 void test_scene_building(const std::string& fixture_dir) {
     Structure structure = parse_structure(
         testing::read_fixture(fixture_dir + "/two-way-junction.pdb"));
@@ -248,6 +360,9 @@ void test_viewer_and_png(const std::string& fixture_dir) {
 }  // namespace
 
 void run_tests(const std::string& fixture_dir) {
+    test_marks_draw_rings();
+    test_projection();
+    test_shapes_from_json();
     test_sphere_coverage_and_depth();
     test_cylinder_and_triangle();
     test_perspective_enlarges_near_shapes();

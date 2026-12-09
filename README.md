@@ -38,22 +38,33 @@ viewer                              # shows the image in a notebook
 viewer = Viewer.fetch("1y26")       # by PDB ID, from RCSB (cached in ~/.cache)
 viewer.run("select pocket, byres polymer within 5 of organic; show sticks, pocket")
 viewer.save_movie("spin.gif", image_count=36, turn=10)   # .gif/.apng/.webp need Pillow
+
+name = viewer.add("docked.pdb")     # a second structure; its name selects it
+viewer.shift_object(name, right=12.0)
+viewer.color("orange", f"{name} and not backbone")
+viewer.disable("1y26 and solvent")  # hidden until enable()
 ```
 
 JavaScript (`./js/build.sh` writes `js/rna_structure_renderer.js`):
 
 ```js
 import { createViewer } from "./js/index.js";
-const viewer = await createViewer(document.querySelector("canvas"));
-viewer.loadStructure(await (await fetch("riboswitch.cif")).text());
+import { createPanel } from "./js/panel.js";
+const viewer = await createViewer(document.querySelector("canvas"), { autoResize: true });
+createPanel(viewer, document.querySelector("#objects"));   // list with hide, color, zoom, delete
+viewer.loadStructure(await (await fetch("riboswitch.cif")).text(), "riboswitch");
 viewer.setSettings({ styles: [{ select: "nucleic", representation: "cartoon" }] });
-await viewer.fetch("2koc");                    // by PDB ID, from RCSB
-viewer.run("as sticks, not hydro; set stick_radius, 0.35");
+await viewer.fetch("2koc", { add: true });     // a second structure, by PDB ID from RCSB
+viewer.run("as sticks, 2koc and not hydro; set stick_radius, 0.35, 2koc");
+viewer.setVisible("riboswitch and solvent", false);
+viewer.on("hover", (info) => console.log(info?.label));
 viewer.play(12);                               // 20 NMR models = 20 frames
 ```
 
-Drag turns the structure, shift-drag slides it, the wheel zooms, a double click resets, a click
-selects the residue under it. `examples/viewer.html` is a working page with a PDB ID box, a
+Drag turns the view, shift-drag slides it, the wheel zooms, a double click resets. Resting the
+pointer on something rings it and names it; a click selects it. With Alt held (or
+`viewer.mouseMode = "move"`) the same drags turn and slide the structure under the pointer instead
+of the view. `examples/viewer.html` is a working page with the object list, a PDB ID box, a
 command line, movie controls and the settings editable beside the canvas.
 
 ## Selecting and editing
@@ -81,12 +92,49 @@ color orange, organic; set stick_radius, 0.5, organic; deselect; zoom pocket`.
 | `color COLOR, SEL` | a color (`red`, `#3050f8`) or a scheme (`element`, `nucleotide`, `chain`, `position`, `value`) |
 | `set OPTION, VALUE, SEL` | every size, for just those atoms: `stick_radius`, `sphere_scale`, `ball_scale`, `tube_radius`, `tube_smoothness`, `base_radius`, `base_style`, `nucleic_trace_atom`. Without a selection, any setting: `set outline.width_pixels, 3` |
 | `bg_color COLOR` · `remove SEL` | background; delete atoms from the structure |
+| `disable SEL` · `enable SEL` | stop drawing atoms, and draw them again exactly as they looked |
+| `delete OBJECT` · `translate [X, Y, Z], OBJECT` · `rotate AXIS, DEGREES, OBJECT` | remove a structure; move one along the screen's axes; turn one about its own center |
 | `zoom SEL` · `center SEL` · `orient SEL` · `turn AXIS, DEGREES` · `reset` | the view |
 | `frame NUMBER` | show a movie frame (from 1) |
 
-A click works as in PyMOL: it toggles the residue under the cursor in `sele`, and a click on the
-background clears the highlight (`selection_highlight` in the settings sets its color). From code:
-`viewer.click(column, row)`, `viewer.pick(column, row)`.
+## Several structures, and the pointer
+
+![two structures, one selection ringed in magenta, the residues under the pointer in blue](docs/two-structures-selection-and-hover.png)
+
+Every file loaded is an **object** with a name, and the name is a selection of its atoms:
+`color red, 1y26 and chain A`, `object 1y26+junction`, `/1y26//A/20-30`. Add one with
+`viewer.add(file)` / `viewer.addStructure(text, name)`; each can be hidden, colored, deleted and
+moved as a rigid body on its own (`shift_object`, `turn_object`, `object_placement` as a 3 x 4
+`[rotation | shift]` in Python; `moveObject`, `turnObject`, `objectPlacement` in JavaScript).
+`viewer.summary` lists objects, their chains with sequences, and the named selections, each row
+with a `select` string for exactly its atoms. `js/panel.js` draws that list with one-click hide,
+color, zoom and delete; resting the pointer on a row rings its atoms in the image.
+
+What is selected gets a ring and a tint (`selection_highlight` in the settings: `color`,
+`strength`, `halo_pixels`); what the pointer rests on gets a second one (`hover_highlight`). A
+click works as in PyMOL: it toggles what is under the cursor in `sele`, and a click on the
+background clears the highlight. The `pick_level` setting says what the pointer takes hold of:
+`atom`, `residue` (the default), `chain` or `object`. From code: `viewer.click(column, row)`,
+`viewer.hover(column, row)`, and `pick_info` / `pickAt` for the object, chain, residue, atom and
+position under a pixel.
+
+An application can add its own **shapes** to the scene, in named groups it replaces as a whole:
+
+```js
+viewer.setShapes("frames", {
+  spheres: [{ center: [0, 0, 0], radius: 1.2, color: "#f5a623", tag: 7 }],
+  cylinders: [{ start: [0, 0, 0], end: [8, 0, 0], radius: 0.3, color: "red" }],
+  cones: [{ base: [8, 0, 0], tip: [10, 0, 0], radius: 0.7, color: "red" }],
+});
+viewer.on("click", (label, info) => info.kind === "shape" && console.log(info.group, info.tag));
+const { x, y } = viewer.project([10, 0, 0]);   // CSS pixels, for a label laid over the canvas
+```
+
+Shapes are lit, outlined and depth-sorted with the atoms, and a `tag` makes one pickable.
+
+In a page the viewer draws at most once per painted frame however many calls are made, renders
+drags at reduced resolution on large canvases and follows the canvas's size with `autoResize`.
+Events: `change`, `click`, `hover`, `move`, `frame` through `viewer.on(type, handler)`.
 
 ## Movies
 
@@ -94,7 +142,8 @@ Every model of a file is a frame (an NMR ensemble, a trajectory written as model
 `add_frames` appends the models of further files with the same atoms. Python: `viewer.frame = 3`,
 `viewer.frame_count`, `viewer.save_movie(path, image_count, turn)` for an animated file or a
 folder of numbered PNGs. JavaScript: `viewer.setFrame(n)`, `viewer.play(framesPerSecond)`,
-`viewer.stop()`, `viewer.onFrame`. The view, selections and edits stay as they are between frames.
+`viewer.stop()`, `viewer.on("frame", handler)`. Frames belong to an object; one with fewer frames
+holds its last. The view, selections and edits stay as they are between frames.
 
 ## Settings
 
@@ -138,12 +187,15 @@ The rest of the document sets image size, `supersample` (antialiasing), `project
 
 `core/` is the whole renderer; the bindings only convert types.
 
-1. `structure` reads PDB or mmCIF (first model, first alternate location) and finds bonds by distance.
-2. `scene` applies the style rules and emits spheres, cylinders and triangles.
+1. `structure` reads PDB or mmCIF (every model a frame, first alternate location), finds bonds by
+   distance, and holds each file as an object with its own placement.
+2. `display` keeps, per atom, what is drawn and how; `scene` turns that into spheres, cylinders
+   and triangles, each remembering its atom.
 3. `renderer` ray-casts each shape exactly per pixel into a depth buffer (no meshes), then computes
-   lighting, ambient occlusion, fog and outlines once per pixel from that buffer. Native builds
-   split every pass across up to 8 threads.
-4. `viewer` holds a structure, settings and camera, and rebuilds the scene only when it must.
+   lighting, ambient occlusion, fog, outlines and the rings around marked atoms once per pixel from
+   that buffer. Native builds split every pass across up to 8 threads.
+4. `viewer` holds the structures, settings, selections and camera, and rebuilds the scene only when
+   it must: selecting and hovering change marks, not shapes.
 
 ## Build and test
 
@@ -160,8 +212,10 @@ python -m pytest                             # Python layer
 - PNG files are written uncompressed (about 4 bytes per pixel) so the core needs no zlib.
 - Perspective is applied per shape, which is exact enough for narrow fields of view but not for a
   wide-angle camera inside a structure.
-- Editing changes what is drawn and can delete atoms; it cannot yet write the edited structure
-  back to a file, mutate residues or build new ones.
+- Editing changes what is drawn, moves objects and deletes atoms; it cannot yet write the result
+  back to a file, mutate residues or build new ones, and there is no undo.
+- The browser build runs on one thread: a frame costs about 30 ms at 800 x 600. Larger canvases
+  stay smooth by drawing drags smaller and by using one sample per pixel past 6 million samples.
 - Loading by PDB ID is done by Python and JavaScript (the C++ core and the command line have no
   networking); bonds between frames are those of the first frame.
 - No surfaces, labels, hydrogen-bond or base-pair annotations, or protein ribbons (protein

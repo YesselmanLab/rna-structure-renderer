@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { createViewer, defaultSettings, rcsbUrl } from "./index.js";
+import { createViewer, defaultSettings, objectNameOf, rcsbUrl } from "./index.js";
 
 const junction = readFileSync(
   new URL("../core/tests/data/two-way-junction.pdb", import.meta.url), "utf8");
@@ -71,7 +71,7 @@ test("a click selects the residue under it; the background clears", async () => 
   for (let i = 0; i < rgba.length; i += 4) if (rgba[i] !== 255) drawn.push(i / 4);
   const middle = drawn[Math.floor(drawn.length / 2)];
   const label = viewer.click(middle % width, Math.floor(middle / width));
-  assert.match(label, /^\/[ACGU]`\d+\/\S+$/);
+  assert.match(label, /^structure\/\/[ACGU]`\d+\/\S+$/);
   assert.ok(viewer.countAtoms("sele") > 15, "a whole residue");
   assert.equal(viewer.click(0, 0), "");
   viewer.delete();
@@ -85,13 +85,83 @@ test("frames step and wrap; PDB IDs become RCSB addresses", async () => {
   viewer.addFrames(junction);
   assert.equal(viewer.frameCount, 3);
   const seen = [];
-  viewer.onFrame = (frame) => seen.push(frame);
+  viewer.on("frame", (frame) => seen.push(frame));
   viewer.setFrame(2);
   viewer.setFrame(3);
   viewer.setFrame(-1);
   assert.deepEqual(seen, [2, 0, 2]);
   assert.equal(rcsbUrl(" 1Y26 "), "https://files.rcsb.org/download/1y26.cif");
   assert.throws(() => rcsbUrl("riboswitch"), /not a PDB ID/);
+  viewer.delete();
+});
+
+test("structures are objects that add, hide, move and go", async () => {
+  const viewer = await createViewer();
+  let changes = 0;
+  viewer.on("change", () => { changes += 1; });
+  assert.equal(viewer.loadStructure(junction, objectNameOf("models/junction.pdb")), "junction");
+  assert.equal(viewer.addStructure(junction, "junction"), "junction_2");
+  assert.equal(changes, 2, "each edit is announced");
+  viewer.setSettings({ width: 120, height: 90, projection: "orthographic" });
+  viewer.run("as spheres");
+  assert.equal(viewer.countAtoms("junction_2"), 539, "an object's name selects it");
+
+  const summary = viewer.summary();
+  assert.deepEqual(summary.objects.map((object) => object.name), ["junction", "junction_2"]);
+  const [row] = summary.objects[1].chains;
+  assert.equal(row.sequence, "GGGAAAUCCGGACACCC");
+  assert.equal(viewer.countAtoms(row.select), row.atoms, "a row's selection is that row");
+
+  const both = viewer.render().rgba;
+  viewer.setVisible("junction_2", false);
+  assert.equal(viewer.summary().objects[1].hidden_atoms, 539);
+  viewer.setVisible("junction_2", true);
+  assert.deepEqual(viewer.render().rgba, both, "shown again exactly as it looked");
+
+  const atom = viewer.pickAt(60, 45).position;
+  const onImage = viewer.project(atom);
+  assert.ok(Math.abs(onImage.column - 60.5) < 3 && Math.abs(onImage.row - 45.5) < 3,
+            "project gives the pixel an atom is drawn at");
+  assert.equal(onImage.x, onImage.column, "and, with no canvas, the same in CSS pixels");
+  viewer.moveObject("junction_2", 30, 0);
+  assert.notDeepEqual(viewer.render().rgba, both, "a moved object is drawn elsewhere");
+  const placement = viewer.objectPlacement("junction_2");
+  assert.equal(placement.length, 12);
+  assert.ok(placement[3] > 0, "it moved to the right");
+  viewer.setObjectPlacement("junction_2", [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0]);
+  assert.deepEqual(viewer.render().rgba, both, "and can be put back");
+  assert.throws(() => viewer.moveObject("nobody", 1, 1), /no object 'nobody'.*junction_2/);
+
+  // A tagged ball in front of the atom at the middle of the image.
+  const inFront = [atom[0], atom[1], atom[2] + 100];
+  viewer.setShapes("markers", { spheres: [{ center: inFront, radius: 8, color: "#00ff00", tag: 4 }] });
+  assert.deepEqual(viewer.pickAt(60, 45), { kind: "shape", group: "markers", tag: 4 });
+  assert.throws(() => viewer.setShapes("markers", { cubes: [] }), /cubes.*valid here.*spheres/);
+  viewer.setShapes("markers", {});
+
+  viewer.deleteNamed("junction_2");
+  assert.deepEqual(viewer.summary().objects.map((object) => object.name), ["junction"]);
+  assert.throws(() => viewer.on("clack", () => {}), /not an event.*click/);
+  viewer.delete();
+});
+
+test("the pointer marks what it is on and a click takes a whole chain", async () => {
+  const viewer = await createViewer();
+  viewer.loadStructure(junction);
+  viewer.setSettings({ width: 120, height: 90, outline: { width_pixels: 0 }, pick_level: "chain" });
+  viewer.run("as spheres");
+  const plain = viewer.render().rgba;
+  const info = viewer.pickAt(60, 45);
+  assert.equal(info.kind, "atom");
+  assert.equal(info.object, "structure");
+  assert.ok(viewer.core.hover(60, 45), "reaching an atom is a change");
+  assert.ok(!viewer.core.hover(60, 45), "staying on it is not");
+  assert.notDeepEqual(viewer.render().rgba, plain, "the mark is drawn");
+  viewer.clearHover();
+  assert.deepEqual(viewer.render().rgba, plain, "and goes away");
+  viewer.click(60, 45);
+  assert.equal(viewer.countAtoms("sele"), 539, "pick level chain");
+  assert.deepEqual(viewer.summary().selections, { sele: 539 });
   viewer.delete();
 });
 

@@ -41,15 +41,37 @@ struct Pixel {
     int row = 0;
 };
 
+/** Where a scene point lands on the image, in pixels from its top left. */
+struct ImagePoint {
+    float column = 0.0F;
+    float row = 0.0F;
+    float depth = 0.0F;  ///< view z in angstroms; larger is nearer
+};
+
+/**
+ * Projects a scene point onto the image, for placing labels and overlays.
+ * The point may land outside the image.
+ */
+[[nodiscard]] auto project(const Camera& camera, const Settings& settings,
+                           Vec3 point) -> ImagePoint;
+
 /** Renders scenes, reusing its buffers from one frame to the next. */
 class Renderer {
 public:
+    /** A surface's color and the marks of the atom it was drawn for. */
+    struct Paint {
+        std::uint8_t red;
+        std::uint8_t green;
+        std::uint8_t blue;
+        std::uint8_t mark;  ///< Scene::atom_marks bits
+    };
+
     /** One supersample: nearest surface seen through it. */
     struct Sample {
         float depth;     ///< view z in angstroms; larger is nearer
         float normal_x;  ///< view-space surface normal; z is implied (>= 0)
         float normal_y;
-        Color color;
+        Paint paint;
     };
 
     /**
@@ -68,8 +90,8 @@ public:
     /**
      * Finds what was drawn at a pixel.
      *
-     * @return The atom of the nearest shape at @p pixel (Sphere::atom), or -1
-     * for background, a shape with no atom, or a pixel off the image.
+     * @return The pick id of the nearest shape at @p pixel (Sphere::atom), or
+     * -1 for background, a shape with no atom, or a pixel off the image.
      */
     [[nodiscard]] auto pick(const Scene& scene, const Camera& camera,
                             const Settings& settings, Pixel pixel) -> int;
@@ -80,6 +102,8 @@ private:
     std::vector<float> blurred_;  // depth_, averaged over the occlusion radius
     std::vector<float> nearest_;  // depth_, max over the outline width
     std::vector<float> scratch_;
+    std::vector<std::uint8_t> halo_;  // mark bits of the rings around marks
+    std::vector<std::uint8_t> halo_scratch_;
     std::vector<Color> shaded_;
     Image image_;
 };

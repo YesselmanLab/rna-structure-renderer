@@ -4,7 +4,7 @@
   "description": "Fast, configurable software renderer for RNA 3D structures (WebAssembly)",
   "type": "module",
   "main": "index.js",
-  "files": ["index.js", "rna_structure_renderer.js"],
+  "files": ["index.js", "panel.js", "rna_structure_renderer.js"],
   "scripts": {
     "build": "./build.sh",
     "test": "node --test"

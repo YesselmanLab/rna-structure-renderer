@@ -5,12 +5,15 @@
  * @brief PyMOL-style text commands for a Viewer.
  *
  * One command per line (or separated by `;`); arguments are separated by
- * commas; a line that starts with `#` is a comment. A selection left out means `all`.
+ * commas; a line that starts with `#` is a comment. A selection left out means
+ * `all`. The name of an object (a loaded structure) is a selection of its
+ * atoms.
  *
  *   select NAME, SELECTION      save and highlight a selection
  *   select SELECTION            the same, under the name "sele"
  *   deselect                    remove the highlight
- *   delete NAME                 forget a named selection
+ *   delete NAME                 forget a named selection, or remove the
+ *                               object of that name
  *   count_atoms [SELECTION]     report how many atoms are selected
  *
  *   show REPRESENTATION[, SELECTION]    cartoon, sticks, spheres or
@@ -25,6 +28,14 @@
  *                               whole image (fog, outline.width_pixels ...)
  *   bg_color COLOR              the background
  *   remove SELECTION            delete atoms from the structure
+ *   disable [SELECTION]         stop drawing the atoms; they keep their look
+ *   enable [SELECTION]          draw them again
+ *
+ *   translate [X, Y, Z], OBJECT move an object, in angstroms to the right,
+ *                               up and toward the viewer
+ *   rotate AXIS, DEGREES, OBJECT
+ *                               turn an object about its own center; AXIS
+ *                               is x, y or z of the screen
  *
  *   zoom [SELECTION]            center on the atoms and fit them
  *   center [SELECTION]          center on the atoms

@@ -121,6 +121,33 @@ auto display_from_styles(const Structure& structure, const Settings& settings,
     return display;
 }
 
+void extend_display(Display& display, const Structure& structure,
+                    const Settings& settings, const NamedSelections& named) {
+    drop_unused_styles(display);
+    Display fresh = display_from_styles(structure, settings, named);
+    const auto offset = static_cast<std::uint8_t>(display.styles.size());
+    constexpr std::size_t max_styles = std::numeric_limits<std::uint8_t>::max();
+    if (display.styles.size() + fresh.styles.size() > max_styles) {
+        throw std::invalid_argument(
+            "more than 255 differently sized groups of atoms are in use");
+    }
+    for (Style& style : fresh.styles)
+        display.styles.push_back(std::move(style));
+    for (std::size_t i = display.atoms.size(); i < fresh.atoms.size(); ++i) {
+        AtomLook look = fresh.atoms[i];
+        for (std::uint8_t& number : look.style) {
+            if (number != 0)
+                number = static_cast<std::uint8_t>(number + offset);
+        }
+        display.atoms.push_back(look);
+    }
+    // Masks that exist cover every atom; the new atoms start unmarked.
+    for (AtomMask* mask :
+         {&display.hidden, &display.highlighted, &display.hovered}) {
+        if (!mask->empty()) mask->resize(display.atoms.size(), 0);
+    }
+}
+
 void show(Display& display, const AtomMask& mask,
           Representation representation) {
     drop_unused_styles(display);

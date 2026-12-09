@@ -13,13 +13,16 @@
  *   name P+C4'+O* [n.]        atom names; a trailing * matches any ending
  *   elem P+MG [e.]            element symbols
  *   index 1-100               atoms by position in the file, from 1
+ *   model 1y26 [m., object]   everything loaded under that object name
  *   A/10/P                    macro: chain/resi/name, empty field = any
+ *   /1y26//A/10/P             macro from the left: /object/segment/chain/...
  *   polymer [pol.], polymer.nucleic (nucleic), polymer.protein (protein)
  *   solvent [sol.] (water), organic [org.], inorganic [ino.], metals,
  *   hetatm (here: everything that is not polymer)
  *   hydro [h.], backbone [bb.] (a nucleotide's phosphate + sugar),
  *   sidechain [sc.] (a nucleotide's base), phosphate, sugar, base
- *   <name>                    a named selection (see NamedSelections)
+ *   <name>                    a named selection (see NamedSelections), or
+ *                             an object's name
  *
  * Operators, from tightest to loosest (PyMOL's order):
  *
@@ -103,6 +106,7 @@ public:
         phosphate,
         sugar,
         base,
+        object,
         chain,
         residue,
         resname,

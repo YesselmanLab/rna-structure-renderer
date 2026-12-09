@@ -19,14 +19,6 @@ namespace {
  *  Colors
  *==========================================================================*/
 
-auto mix(Color from, Color to, float fraction) -> Color {
-    const auto channel = [fraction](std::uint8_t a, std::uint8_t b) {
-        return static_cast<std::uint8_t>(std::lround(a + (b - a) * fraction));
-    };
-    return {channel(from.red, to.red), channel(from.green, to.green),
-            channel(from.blue, to.blue), channel(from.alpha, to.alpha)};
-}
-
 /** Returns the color at @p fraction (clamped to 0..1) along evenly spaced
  * stops. */
 auto gradient_color(const std::vector<Color>& stops, float fraction) -> Color {
@@ -137,19 +129,12 @@ struct StyleContext {
     const Display& display;
     const Style& style;
     const Colorist& colorist;
-    const Highlight& highlight;
     const std::vector<char>& is_selected;  // atoms drawn with this style
 
-    /** Returns an atom's color, tinted when the atom is highlighted. */
     [[nodiscard]] auto color(int atom_index) const -> Color {
-        const std::size_t slot = static_cast<std::size_t>(style.representation);
+        const auto slot = static_cast<std::size_t>(style.representation);
         const AtomLook& look = display.atoms[atom_index];
-        const Color plain =
-            colorist.color(look.scheme[slot], look.color[slot], atom_index);
-        const bool is_highlighted = !display.highlighted.empty() &&
-                                    display.highlighted[atom_index] != 0;
-        return is_highlighted ? mix(plain, highlight.color, highlight.strength)
-                              : plain;
+        return colorist.color(look.scheme[slot], look.color[slot], atom_index);
     }
 };
 
@@ -386,30 +371,20 @@ void add_style(Scene& scene, const StyleContext& context) {
     }
 }
 
-/**
- * Sets the scene's bounding sphere: centered on the box around all shapes,
- * just large enough to hold the farthest one.
- */
-void set_bounds(Scene& scene) {
-    if (scene.spheres.empty()) return;
-    // Every cylinder end and triangle corner the builder emits sits inside a
-    // sphere (rod caps, ring rims, atoms), so the spheres alone bound the
-    // scene.
-    Vec3 low = scene.spheres.front().center;
-    Vec3 high = low;
-    for (const Sphere& sphere : scene.spheres) {
-        low = {std::min(low.x, sphere.center.x),
-               std::min(low.y, sphere.center.y),
-               std::min(low.z, sphere.center.z)};
-        high = {std::max(high.x, sphere.center.x),
-                std::max(high.y, sphere.center.y),
-                std::max(high.z, sphere.center.z)};
+/** Calls visit(point, reach) for every point that bounds a shape. */
+template <class Visit>
+void for_each_extent(const Shapes& shapes, Visit visit) {
+    for (const Sphere& sphere : shapes.spheres) {
+        visit(sphere.center, sphere.radius);
     }
-    scene.center = (low + high) * 0.5F;
-    scene.radius = 0.0F;
-    for (const Sphere& sphere : scene.spheres) {
-        scene.radius = std::max(
-            scene.radius, length(sphere.center - scene.center) + sphere.radius);
+    for (const Cylinder& cylinder : shapes.cylinders) {
+        visit(cylinder.start, cylinder.radius);
+        visit(cylinder.end, cylinder.radius);
+    }
+    for (const Triangle& triangle : shapes.triangles) {
+        for (const Vec3 corner : {triangle.a, triangle.b, triangle.c}) {
+            visit(corner, 0.0F);
+        }
     }
 }
 
@@ -424,12 +399,15 @@ auto build_scene(const Structure& structure, const Display& display,
         const Style& style = display.styles[s];
         const auto slot = static_cast<std::size_t>(style.representation);
         for (std::size_t i = 0; i < uses_style.size(); ++i) {
-            uses_style[i] = display.atoms[i].style[slot] == s + 1 ? 1 : 0;
+            const bool is_hidden =
+                !display.hidden.empty() && display.hidden[i] != 0;
+            const bool is_drawn =
+                display.atoms[i].style[slot] == s + 1 && !is_hidden;
+            uses_style[i] = is_drawn ? 1 : 0;
         }
-        add_style(scene, {structure, display, style, colorist,
-                          settings.selection_highlight, uses_style});
+        add_style(scene, {structure, display, style, colorist, uses_style});
     }
-    set_bounds(scene);
+    fit_bounds(scene);
     return scene;
 }
 
@@ -437,6 +415,28 @@ auto build_scene(const Structure& structure, const Settings& settings)
     -> Scene {
     return build_scene(structure, display_from_styles(structure, settings),
                        settings);
+}
+
+void fit_bounds(Scene& scene) {
+    // Centered on the box around all shapes, just large enough to hold the
+    // farthest one.
+    constexpr float huge = 1e30F;
+    Vec3 low = {huge, huge, huge};
+    Vec3 high = {-huge, -huge, -huge};
+    for_each_extent(scene, [&](Vec3 point, float /*reach*/) {
+        low = {std::min(low.x, point.x), std::min(low.y, point.y),
+               std::min(low.z, point.z)};
+        high = {std::max(high.x, point.x), std::max(high.y, point.y),
+                std::max(high.z, point.z)};
+    });
+    const bool is_empty = low.x > high.x;
+    if (is_empty) return;
+    scene.center = (low + high) * 0.5F;
+    scene.radius = 0.0F;
+    for_each_extent(scene, [&](Vec3 point, float reach) {
+        scene.radius =
+            std::max(scene.radius, length(point - scene.center) + reach);
+    });
 }
 
 }  // namespace rna_render

@@ -10,6 +10,7 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <utility>
@@ -242,16 +243,19 @@ public:
                 "_atom_site table");
         }
         Structure structure = models_.front().finish();
-        structure.frames.push_back(positions_of(structure));
+        Object object;
+        object.atom_count = static_cast<int>(structure.atoms.size());
+        object.frames.push_back(positions_of(structure));
         for (std::size_t i = 1; i < models_.size(); ++i) {
             if (models_[i].is_empty()) continue;
             const Structure model = models_[i].finish();
             if (model.atoms.size() == structure.atoms.size()) {
-                structure.frames.push_back(positions_of(model));
+                object.frames.push_back(positions_of(model));
             } else {
-                ++structure.skipped_model_count;
+                ++object.skipped_model_count;
             }
         }
+        structure.objects.push_back(std::move(object));
         return structure;
     }
 
@@ -471,43 +475,178 @@ void find_bonds(Structure& structure) {
     }
 }
 
+/**
+ * Removes the frame coordinates of deleted atoms and gives every object
+ * its new atom range. Runs before the atoms themselves are compacted.
+ */
+void drop_frame_positions(Structure& structure,
+                          const std::vector<char>& is_removed) {
+    int next_first_atom = 0;
+    for (Object& object : structure.objects) {
+        for (std::vector<Vec3>& frame : object.frames) {
+            erase_flagged(frame, &is_removed[object.first_atom]);
+        }
+        object.first_atom = next_first_atom;
+        object.atom_count = static_cast<int>(object.frames.front().size());
+        next_first_atom += object.atom_count;
+    }
+}
+
+/** Returns each entry's index once the flagged ones are erased. */
+auto indices_after_erasing(const std::vector<char>& is_dropped)
+    -> std::vector<int> {
+    std::vector<int> new_index(is_dropped.size());
+    int kept = 0;
+    for (std::size_t i = 0; i < is_dropped.size(); ++i) {
+        new_index[i] = kept;
+        kept += is_dropped[i] == 0 ? 1 : 0;
+    }
+    return new_index;
+}
+
+/** Deletes chains with no residues and objects with no atoms. */
+void drop_empty_chains_and_objects(Structure& structure) {
+    std::vector<char> is_empty_chain(structure.chains.size(), 1);
+    for (const Residue& residue : structure.residues) {
+        is_empty_chain[residue.chain_index] = 0;
+    }
+    std::vector<char> is_empty_object(structure.objects.size());
+    for (std::size_t i = 0; i < structure.objects.size(); ++i) {
+        is_empty_object[i] = structure.objects[i].atom_count == 0 ? 1 : 0;
+    }
+    const std::vector<int> new_chain = indices_after_erasing(is_empty_chain);
+    const std::vector<int> new_object = indices_after_erasing(is_empty_object);
+    for (Residue& residue : structure.residues) {
+        residue.chain_index = new_chain[residue.chain_index];
+    }
+    for (Chain& chain : structure.chains) {
+        chain.object_index = new_object[chain.object_index];
+    }
+    erase_flagged(structure.chains, is_empty_chain.data());
+    erase_flagged(structure.objects, is_empty_object.data());
+}
+
 }  // namespace
 
 /*===========================================================================
  *  Public functions
  *==========================================================================*/
 
-auto parse_structure(std::string_view text) -> Structure {
+auto parse_structure(std::string_view text, std::string_view name)
+    -> Structure {
     const bool is_mmcif = text.find("_atom_site.") != std::string_view::npos;
     Structure structure = is_mmcif ? parse_mmcif(text) : parse_pdb(text);
+    structure.objects.front().name = std::string(name);
     find_bonds(structure);
     return structure;
 }
 
-void show_frame(Structure& structure, int frame) {
-    if (frame < 0 || frame >= static_cast<int>(structure.frames.size())) {
-        throw std::invalid_argument(
-            "frame " + std::to_string(frame) + " does not exist: there are " +
-            std::to_string(structure.frames.size()) + " (numbered from 0)");
+void append_structure(Structure& structure, Structure more) {
+    const int atom_offset = static_cast<int>(structure.atoms.size());
+    const int residue_offset = static_cast<int>(structure.residues.size());
+    const int chain_offset = static_cast<int>(structure.chains.size());
+    const int object_offset = static_cast<int>(structure.objects.size());
+    const bool has_values =
+        !structure.residue_values.empty() || !more.residue_values.empty();
+    if (has_values) {
+        // Residues without a value get "no data".
+        const float no_data = std::numeric_limits<float>::quiet_NaN();
+        structure.residue_values.resize(structure.residues.size(), no_data);
+        more.residue_values.resize(more.residues.size(), no_data);
+        structure.residue_values.insert(structure.residue_values.end(),
+                                        more.residue_values.begin(),
+                                        more.residue_values.end());
     }
-    const std::vector<Vec3>& positions = structure.frames[frame];
-    for (std::size_t i = 0; i < positions.size(); ++i) {
-        structure.atoms[i].position = positions[i];
+    for (Atom& atom : more.atoms) {
+        atom.residue_index += residue_offset;
+        structure.atoms.push_back(std::move(atom));
+    }
+    for (Residue& residue : more.residues) {
+        residue.chain_index += chain_offset;
+        residue.first_atom += atom_offset;
+        structure.residues.push_back(std::move(residue));
+    }
+    for (Chain& chain : more.chains) {
+        chain.object_index += object_offset;
+        structure.chains.push_back(std::move(chain));
+    }
+    for (Object& object : more.objects) {
+        object.first_atom += atom_offset;
+        structure.objects.push_back(std::move(object));
+    }
+    for (const Bond& bond : more.bonds) {
+        structure.bonds.push_back(
+            {bond.first + atom_offset, bond.second + atom_offset});
     }
 }
 
-void append_frames(Structure& structure, const Structure& more) {
-    if (more.atoms.size() != structure.atoms.size()) {
+auto find_object(const Structure& structure, std::string_view name) -> int {
+    for (std::size_t i = 0; i < structure.objects.size(); ++i) {
+        if (structure.objects[i].name == name) return static_cast<int>(i);
+    }
+    return -1;
+}
+
+auto chain_atoms(const Structure& structure, int residue_index) -> AtomRange {
+    const std::vector<Residue>& residues = structure.residues;
+    const int chain = residues[residue_index].chain_index;
+    // A chain's residues, and so its atoms, follow one another.
+    int first = residue_index;
+    while (first > 0 && residues[first - 1].chain_index == chain) --first;
+    int last = residue_index;
+    const int residue_count = static_cast<int>(residues.size());
+    while (last + 1 < residue_count &&
+           residues[last + 1].chain_index == chain) {
+        ++last;
+    }
+    return {residues[first].first_atom,
+            residues[last].first_atom + residues[last].atom_count};
+}
+
+auto frame_count(const Structure& structure) -> int {
+    std::size_t count = 0;
+    for (const Object& object : structure.objects) {
+        count = std::max(count, object.frames.size());
+    }
+    return static_cast<int>(count);
+}
+
+void show_frame(Structure& structure, int frame) {
+    if (frame < 0 || frame >= frame_count(structure)) {
+        throw std::invalid_argument(
+            "frame " + std::to_string(frame) + " does not exist: there are " +
+            std::to_string(frame_count(structure)) + " (numbered from 0)");
+    }
+    for (const Object& object : structure.objects) {
+        const std::size_t shown =
+            std::min(static_cast<std::size_t>(frame), object.frames.size() - 1);
+        const std::vector<Vec3>& file_positions = object.frames[shown];
+        const Placement& placement = object.placement;
+        for (int i = 0; i < object.atom_count; ++i) {
+            structure.atoms[object.first_atom + i].position =
+                placement.rotation * file_positions[i] + placement.translation;
+        }
+    }
+}
+
+void append_frames(Structure& structure, int object_index,
+                   const Structure& more) {
+    Object& object =
+        structure.objects.at(static_cast<std::size_t>(object_index));
+    if (static_cast<int>(more.atoms.size()) != object.atom_count) {
         throw std::invalid_argument("cannot add frames: they have " +
                                     std::to_string(more.atoms.size()) +
-                                    " atoms but the structure has " +
-                                    std::to_string(structure.atoms.size()));
+                                    " atoms but '" + object.name + "' has " +
+                                    std::to_string(object.atom_count));
     }
-    structure.frames.insert(structure.frames.end(), more.frames.begin(),
-                            more.frames.end());
+    for (const Object& other : more.objects) {
+        object.frames.insert(object.frames.end(), other.frames.begin(),
+                             other.frames.end());
+    }
 }
 
 void remove_atoms(Structure& structure, const std::vector<char>& is_removed) {
+    drop_frame_positions(structure, is_removed);
     // New index of every atom that stays; -1 for one that goes.
     std::vector<int> new_index(structure.atoms.size(), -1);
     int kept = 0;
@@ -544,16 +683,11 @@ void remove_atoms(Structure& structure, const std::vector<char>& is_removed) {
             bonds.push_back({new_index[bond.first], new_index[bond.second]});
         }
     }
-    for (std::vector<Vec3>& frame : structure.frames) {
-        for (std::size_t i = 0; i < new_index.size(); ++i) {
-            if (new_index[i] >= 0) frame[new_index[i]] = frame[i];
-        }
-        frame.resize(static_cast<std::size_t>(kept));
-    }
     structure.atoms = std::move(atoms);
     structure.residues = std::move(residues);
     structure.residue_values = std::move(residue_values);
     structure.bonds = std::move(bonds);
+    drop_empty_chains_and_objects(structure);
 }
 
 auto is_metal(std::uint8_t element) -> bool {

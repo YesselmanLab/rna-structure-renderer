@@ -1,13 +1,16 @@
 /**
  * @file viewer.cpp
- * @brief Viewer: structure, display, selections and camera behind one
- *        interface.
+ * @brief Viewer: what is loaded, how it is displayed and what is selected.
+ *
+ * The camera and the moving of objects are in viewer_view.cpp, the JSON
+ * descriptions in viewer_report.cpp.
  */
 
 #include "rna_render/viewer.hpp"
 
 #include <algorithm>
-#include <cmath>
+#include <cctype>
+#include <cstdlib>
 #include <stdexcept>
 #include <utility>
 
@@ -17,80 +20,23 @@ namespace rna_render {
 
 namespace {
 
-constexpr float radians_per_degree = 3.14159265F / 180.0F;
 // The selection a mouse click edits, as in PyMOL.
 constexpr const char* clicked_selection = "sele";
-// Space left around the atoms zoom_to() frames, in angstroms.
-constexpr float zoom_margin = 3.0F;
-
-auto positions_of(const Structure& structure, const AtomMask& mask)
-    -> std::vector<Vec3> {
-    std::vector<Vec3> positions;
-    for (std::size_t i = 0; i < mask.size(); ++i) {
-        if (mask[i] != 0) positions.push_back(structure.atoms[i].position);
-    }
-    if (positions.empty()) {
-        throw std::invalid_argument("the selection holds no atoms");
-    }
-    return positions;
-}
-
-auto mean_of(const std::vector<Vec3>& positions) -> Vec3 {
-    Vec3 sum;
-    for (const Vec3 position : positions) sum = sum + position;
-    return sum * (1.0F / static_cast<float>(positions.size()));
-}
-
-/** Returns the middle of the box around @p positions. */
-auto box_center(const std::vector<Vec3>& positions) -> Vec3 {
-    Vec3 low = positions.front();
-    Vec3 high = low;
-    for (const Vec3 p : positions) {
-        low = {std::min(low.x, p.x), std::min(low.y, p.y),
-               std::min(low.z, p.z)};
-        high = {std::max(high.x, p.x), std::max(high.y, p.y),
-                std::max(high.z, p.z)};
-    }
-    return (low + high) * 0.5F;
-}
+constexpr int max_image_side = 16384;
 
 /**
- * Returns the direction along which @p positions are most spread out.
+ * Returns the index of the object called @p name.
  *
- * Power iteration on their covariance matrix; @p excluded, when not zero,
- * is a direction to stay perpendicular to (for the second-longest axis).
+ * @throws std::invalid_argument naming the objects when there is none.
  */
-auto longest_axis(const std::vector<Vec3>& positions, Vec3 excluded) -> Vec3 {
-    const Vec3 mean = mean_of(positions);
-    const auto without_excluded = [excluded](Vec3 v) {
-        return v - excluded * dot(v, excluded);
-    };
-    // A start that is not perpendicular to anything in particular.
-    Vec3 axis = normalized(without_excluded({0.61F, 0.53F, 0.59F}));
-    constexpr int iterations = 50;  // converges far sooner for real shapes
-    for (int i = 0; i < iterations; ++i) {
-        Vec3 next;
-        for (const Vec3 position : positions) {
-            const Vec3 offset = position - mean;
-            next = next + offset * dot(offset, axis);
-        }
-        next = without_excluded(next);
-        if (length(next) == 0.0F)
-            break;  // flat or single point: keep the guess
-        axis = normalized(next);
-    }
-    return axis;
-}
-
-/** Keeps the entries of a per-atom vector whose atom was not removed. */
-template <class Entry>
-void drop_removed(std::vector<Entry>& per_atom, const AtomMask& is_removed) {
-    if (per_atom.empty()) return;
-    std::size_t kept = 0;
-    for (std::size_t i = 0; i < is_removed.size(); ++i) {
-        if (is_removed[i] == 0) per_atom[kept++] = per_atom[i];
-    }
-    per_atom.resize(kept);
+auto object_index(const Structure& structure, std::string_view name)
+    -> std::size_t {
+    const int index = find_object(structure, name);
+    if (index >= 0) return static_cast<std::size_t>(index);
+    std::string known;
+    for (const Object& object : structure.objects) known += " " + object.name;
+    throw std::invalid_argument("there is no object '" + std::string(name) +
+                                "'; the objects are:" + known);
 }
 
 /** Maps the names `color` accepts besides plain colors to their schemes. */
@@ -130,37 +76,143 @@ auto nested_json(std::string_view key, std::string_view value) -> std::string {
            std::string(static_cast<std::size_t>(depth), '}');
 }
 
+/**
+ * Turns a wanted object name into one a selection can hold and nothing
+ * else has: other characters become `_`, and a number is appended while
+ * @p is_taken says the name is in use.
+ */
+template <class IsTaken>
+auto free_name(std::string_view wanted, IsTaken is_taken) -> std::string {
+    std::string base;
+    for (const char c : wanted) {
+        const bool is_plain =
+            std::isalnum(static_cast<unsigned char>(c)) != 0 ||
+            std::string_view("_.-").find(c) != std::string_view::npos;
+        base.push_back(is_plain ? c : '_');
+    }
+    if (base.empty()) base = "structure";
+    std::string name = base;
+    for (int number = 2; is_taken(name); ++number) {
+        name = base + "_" + std::to_string(number);
+    }
+    return name;
+}
+
+/** Reports whether a mask selects any atom; an empty mask selects none. */
+auto has_any(const AtomMask& mask) -> bool {
+    return std::any_of(mask.begin(), mask.end(),
+                       [](char flag) { return flag != 0; });
+}
+
+/**
+ * Gives tagged shapes the pick ids a click reports: -2 - n, where n is the
+ * place of (group, tag) in @p tags. Shapes that share a tag share an id.
+ */
+void assign_pick_ids(Shapes& shapes, const std::string& group,
+                     std::vector<std::pair<std::string, int>>& tags) {
+    std::map<int, int> id_of_tag;
+    const auto pick_id = [&](int tag) {
+        if (tag < 0) return -1;
+        const int next_id = -2 - static_cast<int>(tags.size());
+        const auto [entry, is_new] = id_of_tag.try_emplace(tag, next_id);
+        if (is_new) tags.emplace_back(group, tag);
+        return entry->second;
+    };
+    for (Sphere& sphere : shapes.spheres) sphere.atom = pick_id(sphere.atom);
+    for (Cylinder& cylinder : shapes.cylinders) {
+        cylinder.atom = pick_id(cylinder.atom);
+    }
+    for (Triangle& triangle : shapes.triangles) {
+        triangle.atom = pick_id(triangle.atom);
+    }
+}
+
 }  // namespace
 
 /*===========================================================================
- *  Structure and frames
+ *  Structures and frames
  *==========================================================================*/
 
-void Viewer::load_structure(std::string_view text) {
-    Structure structure = parse_structure(text);
-    // A selection in the style rules may name a selection of the old
-    // structure; those are gone, so build the display before committing.
+void Viewer::load_structure(std::string_view text, std::string_view name) {
+    Structure structure =
+        parse_structure(text, free_name(name, [](const std::string& candidate) {
+                            return is_selection_word(candidate);
+                        }));
+    // The style rules cannot name selections of the old structures: those
+    // are gone, so the display is built before anything is replaced.
     Display display = display_from_styles(structure, settings_);
     structure_ = std::move(structure);
     display_ = std::move(display);
     named_.clear();
     frame_ = 0;
+    hovered_range_ = {};
     is_scene_stale_ = true;
     is_view_unset_ = true;
 }
 
-void Viewer::add_frames(std::string_view text) {
-    append_frames(structure_, parse_structure(text));
+auto Viewer::add_structure(std::string_view text, std::string_view name)
+    -> std::string {
+    const std::string unique =
+        free_name(name, [this](const std::string& candidate) {
+            return is_selection_word(candidate) ||
+                   named_.count(candidate) != 0 ||
+                   find_object(structure_, candidate) >= 0;
+        });
+    if (structure_.objects.empty()) {
+        load_structure(text, unique);
+        return unique;
+    }
+    const std::size_t old_atom_count = structure_.atoms.size();
+    append_structure(structure_, parse_structure(text, unique));
+    try {
+        extend_display(display_, structure_, settings_, named_);
+    } catch (const std::invalid_argument&) {
+        // Take the new object out again, so a failed add changes nothing.
+        AtomMask is_new(structure_.atoms.size(), 1);
+        std::fill_n(is_new.begin(), old_atom_count, 0);
+        remove_atoms(structure_, is_new);
+        throw;
+    }
+    for (auto& [selection_name, mask] : named_) {
+        mask.resize(structure_.atoms.size(), 0);
+    }
+    place_atoms();
+    return unique;
+}
+
+void Viewer::add_frames(std::string_view text, std::string_view object_name) {
+    if (structure_.objects.empty()) {
+        throw std::invalid_argument("load a structure before adding frames");
+    }
+    const std::string_view target =
+        object_name.empty() ? std::string_view(structure_.objects.back().name)
+                            : object_name;
+    append_frames(structure_,
+                  static_cast<int>(object_index(structure_, target)),
+                  parse_structure(text));
 }
 
 auto Viewer::frame_count() const -> int {
-    return static_cast<int>(structure_.frames.size());
+    return rna_render::frame_count(structure_);
 }
 
 void Viewer::set_frame(int frame) {
     show_frame(structure_, frame);
     frame_ = frame;
     is_scene_stale_ = true;
+}
+
+void Viewer::place_atoms() {
+    if (!structure_.objects.empty()) show_frame(structure_, frame_);
+    is_scene_stale_ = true;
+}
+
+auto Viewer::object_named(std::string_view name) -> Object& {
+    return structure_.objects[object_index(structure_, name)];
+}
+
+auto Viewer::object_named(std::string_view name) const -> const Object& {
+    return structure_.objects[object_index(structure_, name)];
 }
 
 /*===========================================================================
@@ -171,6 +223,7 @@ void Viewer::set_settings_json(std::string_view json) {
     Settings settings = settings_from_json(json);
     display_ = display_from_styles(structure_, settings, named_);
     settings_ = std::move(settings);
+    hovered_range_ = {};
     is_scene_stale_ = true;
 }
 
@@ -198,10 +251,23 @@ void Viewer::set_option(std::string_view key, std::string_view value,
     } else {
         update_settings_from_json(settings_, nested_json(key, value));
         const bool replaces_rules = key == "styles";
-        if (replaces_rules)
+        if (replaces_rules) {
             display_ = display_from_styles(structure_, settings_, named_);
+        }
     }
     is_scene_stale_ = true;
+}
+
+void Viewer::resize(int width, int height) {
+    const auto is_valid_side = [](int side) {
+        return side >= 1 && side <= max_image_side;
+    };
+    if (!is_valid_side(width) || !is_valid_side(height)) {
+        throw std::invalid_argument(
+            "width and height must be between 1 and 16384");
+    }
+    settings_.width = width;
+    settings_.height = height;
 }
 
 void Viewer::set_residue_values(std::vector<float> values) {
@@ -225,7 +291,7 @@ auto Viewer::mask_of(std::string_view expression) const -> AtomMask {
 
 void Viewer::highlight(const std::string& selection_name) {
     display_.highlighted = named_.at(selection_name);
-    is_scene_stale_ = true;
+    are_marks_stale_ = true;
 }
 
 auto Viewer::select(std::string_view name, std::string_view expression) -> int {
@@ -236,9 +302,12 @@ auto Viewer::select(std::string_view name, std::string_view expression) -> int {
         throw std::invalid_argument("'" + std::string(name) +
                                     "' cannot name a selection: use one word");
     }
-    if (is_selection_word(name)) {
-        throw std::invalid_argument("'" + std::string(name) +
-                                    "' is a selection word; pick another name");
+    const bool is_in_use =
+        is_selection_word(name) || find_object(structure_, name) >= 0;
+    if (is_in_use) {
+        throw std::invalid_argument(
+            "'" + std::string(name) +
+            "' is a selection word or an object; pick another name");
     }
     AtomMask mask = mask_of(expression);
     const int count = count_selected(mask);
@@ -253,14 +322,21 @@ auto Viewer::count_atoms(std::string_view expression) const -> int {
 
 void Viewer::deselect() {
     display_.highlighted.clear();
-    is_scene_stale_ = true;
+    are_marks_stale_ = true;
 }
 
-void Viewer::delete_selection(std::string_view name) {
+void Viewer::delete_named(std::string_view name) {
     const auto found = named_.find(name);
-    if (found == named_.end()) return;
-    named_.erase(found);
-    deselect();
+    if (found != named_.end()) {
+        named_.erase(found);
+        deselect();
+        return;
+    }
+    if (find_object(structure_, name) < 0) {
+        throw std::invalid_argument("nothing is called '" + std::string(name) +
+                                    "': it is no selection and no object");
+    }
+    (void)remove(name);  // an object's name selects its atoms
 }
 
 auto Viewer::selection_names() const -> std::vector<std::string> {
@@ -280,6 +356,25 @@ void Viewer::hide(std::optional<Representation> representation,
     is_scene_stale_ = true;
 }
 
+void Viewer::disable(std::string_view expression) {
+    const AtomMask mask = mask_of(expression);
+    display_.hidden.resize(mask.size(), 0);
+    for (std::size_t i = 0; i < mask.size(); ++i) {
+        if (mask[i] != 0) display_.hidden[i] = 1;
+    }
+    is_scene_stale_ = true;
+}
+
+void Viewer::enable(std::string_view expression) {
+    const AtomMask mask = mask_of(expression);
+    if (display_.hidden.empty()) return;
+    for (std::size_t i = 0; i < mask.size(); ++i) {
+        if (mask[i] != 0) display_.hidden[i] = 0;
+    }
+    if (!has_any(display_.hidden)) display_.hidden.clear();
+    is_scene_stale_ = true;
+}
+
 void Viewer::color(std::string_view color, std::string_view expression) {
     const std::optional<ColorScheme> scheme = scheme_named(color);
     const Color uniform = scheme.has_value() ? Color{} : parse_color(color);
@@ -291,140 +386,124 @@ void Viewer::color(std::string_view color, std::string_view expression) {
 auto Viewer::remove(std::string_view expression) -> int {
     const AtomMask is_removed = mask_of(expression);
     const int count = count_selected(is_removed);
-    if (count == static_cast<int>(structure_.atoms.size())) {
-        throw std::invalid_argument(
-            "remove would delete every atom; load another structure instead");
-    }
+    if (count == 0) return 0;
     remove_atoms(structure_, is_removed);
-    drop_removed(display_.atoms, is_removed);
-    drop_removed(display_.highlighted, is_removed);
-    for (auto& [name, mask] : named_) drop_removed(mask, is_removed);
-    is_scene_stale_ = true;
+    // Every per-atom list loses the entries of the atoms that went; the
+    // optional ones are either empty or hold one entry per atom.
+    erase_flagged(display_.atoms, is_removed.data());
+    erase_flagged(display_.hidden, is_removed.data());
+    erase_flagged(display_.highlighted, is_removed.data());
+    for (auto& [name, mask] : named_) erase_flagged(mask, is_removed.data());
+    clear_hover();
+    // The object with the most frames may be the one that went.
+    frame_ = std::clamp(frame_, 0, std::max(frame_count() - 1, 0));
+    place_atoms();
     return count;
-}
-
-auto Viewer::pick(int column, int row) -> int {
-    rebuild_scene_if_stale();
-    return renderer_.pick(scene_, camera_, settings_, {column, row});
-}
-
-auto Viewer::click(int column, int row) -> std::string {
-    const int atom = pick(column, row);
-    if (atom < 0) {
-        deselect();
-        return "";
-    }
-    const Residue& residue =
-        structure_.residues[structure_.atoms[atom].residue_index];
-    AtomMask& selected = named_[clicked_selection];
-    selected.resize(structure_.atoms.size(), 0);
-    const auto first = selected.begin() + residue.first_atom;
-    const bool was_selected = std::all_of(first, first + residue.atom_count,
-                                          [](char flag) { return flag != 0; });
-    std::fill(first, first + residue.atom_count, was_selected ? 0 : 1);
-    highlight(clicked_selection);
-    return atom_label(atom);
-}
-
-auto Viewer::atom_label(int atom_index) const -> std::string {
-    const Atom& atom =
-        structure_.atoms.at(static_cast<std::size_t>(atom_index));
-    const Residue& residue = structure_.residues[atom.residue_index];
-    return structure_.chains[residue.chain_index].id + "/" + residue.name +
-           "`" + std::to_string(residue.number) + "/" + atom.name;
 }
 
 auto Viewer::run(std::string_view commands) -> std::string {
     return run_commands(*this, commands);
 }
 
+void Viewer::set_shapes(std::string_view group, std::string_view json) {
+    Shapes shapes = shapes_from_json(json);
+    const bool is_empty = shapes.spheres.empty() && shapes.cylinders.empty() &&
+                          shapes.triangles.empty();
+    const auto found = shape_groups_.find(group);
+    if (found != shape_groups_.end()) shape_groups_.erase(found);
+    if (!is_empty) shape_groups_.emplace(std::string(group), std::move(shapes));
+    is_scene_stale_ = true;
+}
+
 /*===========================================================================
- *  View
+ *  Pointer
  *==========================================================================*/
 
-void Viewer::rotate(float degrees_x, float degrees_y, float degrees_z) {
+auto Viewer::pick_id(int column, int row) -> int {
     rebuild_scene_if_stale();
-    const Mat3 turn =
-        rotation_about({0, 0, 1}, degrees_z * radians_per_degree) *
-        rotation_about({0, 1, 0}, degrees_y * radians_per_degree) *
-        rotation_about({1, 0, 0}, degrees_x * radians_per_degree);
-    camera_.rotation = turn * camera_.rotation;
+    return renderer_.pick(scene_, camera_, settings_, {column, row});
 }
 
-void Viewer::zoom(float factor) {
-    if (!(factor > 0.0F)) {
-        throw std::invalid_argument("zoom factor must be > 0");
+auto Viewer::pick(int column, int row) -> int {
+    return std::max(pick_id(column, row), -1);
+}
+
+auto Viewer::unit_at(int atom_index) const -> AtomRange {
+    const Atom& atom = structure_.atoms[atom_index];
+    const Residue& residue = structure_.residues[atom.residue_index];
+    switch (settings_.pick_level) {
+        case PickLevel::atom:
+            return {atom_index, atom_index + 1};
+        case PickLevel::residue:
+            return {residue.first_atom,
+                    residue.first_atom + residue.atom_count};
+        case PickLevel::chain:
+            return chain_atoms(structure_, atom.residue_index);
+        case PickLevel::object: {
+            const Object& object =
+                structure_.objects[structure_.chains[residue.chain_index]
+                                       .object_index];
+            return {object.first_atom, object.first_atom + object.atom_count};
+        }
     }
-    rebuild_scene_if_stale();
-    camera_.view_radius /= factor;
+    return {};
 }
 
-void Viewer::pan(float pixels_right, float pixels_down) {
-    rebuild_scene_if_stale();
-    const float angstroms_per_pixel =
-        2.0F * camera_.view_radius /
-        static_cast<float>(std::min(settings_.width, settings_.height));
-    const Vec3 shift_in_view = {-pixels_right * angstroms_per_pixel,
-                                pixels_down * angstroms_per_pixel, 0.0F};
-    camera_.center =
-        camera_.center + transposed(camera_.rotation) * shift_in_view;
-}
-
-void Viewer::reset_view() {
-    is_view_unset_ = true;
-    rebuild_scene_if_stale();
-}
-
-void Viewer::center_on(std::string_view expression) {
-    const std::vector<Vec3> positions =
-        positions_of(structure_, mask_of(expression));
-    rebuild_scene_if_stale();
-    camera_.center = box_center(positions);
-}
-
-void Viewer::zoom_to(std::string_view expression) {
-    const std::vector<Vec3> positions =
-        positions_of(structure_, mask_of(expression));
-    rebuild_scene_if_stale();
-    camera_.center = box_center(positions);
-    float reach = 0.0F;
-    for (const Vec3 position : positions) {
-        reach = std::max(reach, length(position - camera_.center));
+auto Viewer::click(int column, int row) -> std::string {
+    const int id = pick_id(column, row);
+    const bool is_background = id == -1;
+    if (is_background) {
+        named_.erase(clicked_selection);
+        deselect();
     }
-    camera_.view_radius = reach + zoom_margin;
+    if (id < 0) return "";  // background, or a shape that is not an atom
+    const AtomRange unit = unit_at(id);
+    AtomMask& selected = named_[clicked_selection];
+    selected.resize(structure_.atoms.size(), 0);
+    const auto first = selected.begin() + unit.first;
+    const auto end = selected.begin() + unit.end;
+    const bool was_selected =
+        std::all_of(first, end, [](char flag) { return flag != 0; });
+    std::fill(first, end, was_selected ? 0 : 1);
+    highlight(clicked_selection);
+    return atom_label(id);
 }
 
-void Viewer::orient(std::string_view expression) {
-    const std::vector<Vec3> positions =
-        positions_of(structure_, mask_of(expression));
-    const Vec3 longest = longest_axis(positions, {});
-    const Vec3 second = longest_axis(positions, longest);
-    const Vec3 toward_viewer = cross(longest, second);
-    zoom_to(expression);
-    // Rows are the structure directions that land on screen x, y and z.
-    camera_.rotation = {{longest.x, longest.y, longest.z, second.x, second.y,
-                         second.z, toward_viewer.x, toward_viewer.y,
-                         toward_viewer.z}};
+auto Viewer::hover(int column, int row) -> bool {
+    const int id = pick_id(column, row);
+    return set_hovered(id >= 0 ? unit_at(id) : AtomRange{});
 }
 
-auto Viewer::view() -> std::array<float, 13> {
-    rebuild_scene_if_stale();
-    std::array<float, 13> values{};
-    std::copy(camera_.rotation.m.begin(), camera_.rotation.m.end(),
-              values.begin());
-    values[9] = camera_.center.x;
-    values[10] = camera_.center.y;
-    values[11] = camera_.center.z;
-    values[12] = camera_.view_radius;
-    return values;
+auto Viewer::set_hovered(AtomRange range) -> bool {
+    const bool is_unchanged =
+        range.first == hovered_range_.first && range.end == hovered_range_.end;
+    if (is_unchanged) return false;
+    hovered_range_ = range;
+    display_.hovered.clear();
+    if (range.end > range.first) {
+        display_.hovered.assign(structure_.atoms.size(), 0);
+        std::fill(display_.hovered.begin() + range.first,
+                  display_.hovered.begin() + range.end, 1);
+    }
+    are_marks_stale_ = true;
+    return true;
 }
 
-void Viewer::set_view(const std::array<float, 13>& values) {
-    rebuild_scene_if_stale();
-    std::copy_n(values.begin(), 9, camera_.rotation.m.begin());
-    camera_.center = {values[9], values[10], values[11]};
-    camera_.view_radius = values[12];
+void Viewer::hover_atoms(std::string_view expression) {
+    display_.hovered = mask_of(expression);
+    // No run of atoms describes a selection, so the next hover() or
+    // clear_hover() always counts as a change.
+    hovered_range_ = {-1, -1};
+    are_marks_stale_ = true;
 }
+
+void Viewer::clear_hover() {
+    (void)set_hovered({});
+}
+
+/*===========================================================================
+ *  Rendering
+ *==========================================================================*/
 
 auto Viewer::render(RenderQuality quality) -> const Image& {
     rebuild_scene_if_stale();
@@ -439,8 +518,11 @@ auto Viewer::render(RenderQuality quality) -> const Image& {
 void Viewer::rebuild_scene_if_stale() {
     if (is_scene_stale_) {
         scene_ = build_scene(structure_, display_, settings_);
+        add_extra_shapes();
         is_scene_stale_ = false;
+        are_marks_stale_ = true;
     }
+    if (are_marks_stale_) refresh_marks();
     if (is_view_unset_) {
         camera_ = fit_camera(scene_);
         // With everything hidden there is nothing to fit yet: fit when
@@ -450,6 +532,31 @@ void Viewer::rebuild_scene_if_stale() {
                               scene_.triangles.empty();
         is_view_unset_ = is_empty;
     }
+}
+
+void Viewer::add_extra_shapes() {
+    shape_tags_.clear();
+    if (shape_groups_.empty()) return;
+    for (const auto& [group, shapes] : shape_groups_) {
+        Shapes with_ids = shapes;
+        assign_pick_ids(with_ids, group, shape_tags_);
+        add_shapes(scene_, with_ids);
+    }
+    fit_bounds(scene_);
+}
+
+void Viewer::refresh_marks() {
+    scene_.atom_marks.clear();
+    const auto mark = [this](const AtomMask& mask, std::uint8_t bit) {
+        if (!has_any(mask)) return;
+        scene_.atom_marks.resize(structure_.atoms.size(), 0);
+        for (std::size_t i = 0; i < mask.size(); ++i) {
+            if (mask[i] != 0) scene_.atom_marks[i] |= bit;
+        }
+    };
+    mark(display_.highlighted, mark_selected);
+    mark(display_.hovered, mark_hovered);
+    are_marks_stale_ = false;
 }
 
 }  // namespace rna_render

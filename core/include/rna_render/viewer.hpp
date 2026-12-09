@@ -2,18 +2,23 @@
 
 /**
  * @file viewer.hpp
- * @brief One structure, its display and a camera: the whole interface the
+ * @brief Structures, their display and a camera: the whole interface the
  *        Python and JavaScript packages wrap.
  *
- * Selections are written in the language of selection.hpp. The same edits
- * are available as PyMOL-style text commands through run() (commands.hpp).
+ * A viewer holds any number of structures ("objects"), each named, each
+ * movable as a rigid body. Atoms are chosen with the selection language of
+ * selection.hpp, in which an object's name selects its atoms. The same
+ * edits are available as PyMOL-style text commands through run()
+ * (commands.hpp).
  */
 
 #include <array>
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "rna_render/display.hpp"
@@ -31,34 +36,59 @@ enum class RenderQuality {
     fast,  ///< one sample per pixel, for frames drawn while the view moves
 };
 
-/** Holds a structure and renders it; rebuilds the scene only when needed. */
+/**
+ * A rigid placement as 12 numbers, row by row: each row is three numbers
+ * of the rotation matrix followed by one of the translation.
+ */
+using PlacementNumbers = std::array<float, 12>;
+
+/** Holds structures and renders them; rebuilds the scene only when needed. */
 class Viewer {
 public:
     /*-----------------------------------------------------------------------
-     *  Structure and movie frames
+     *  Structures and movie frames
      *----------------------------------------------------------------------*/
 
     /**
-     * Replaces the structure, clears selections and edits, resets the view.
-     * Every model of the file becomes a frame.
+     * Replaces everything loaded with one structure, clears selections and
+     * edits, resets the view. Every model of the file becomes a frame.
      *
      * @param text PDB or mmCIF file content.
+     * @param name Name for the object; made usable as add_structure() does.
      * @throws std::invalid_argument if @p text holds no atoms.
      */
-    void load_structure(std::string_view text);
+    void load_structure(std::string_view text,
+                        std::string_view name = "structure");
 
     /**
-     * Appends the models of another file as further frames.
+     * Adds a structure beside those already loaded, as a new object drawn
+     * by the style rules of the settings. The view stays as it is.
      *
-     * @throws std::invalid_argument if its atom count differs.
+     * @param name Wanted name. Characters other than letters, digits, `_`,
+     *             `.` and `-` become `_`, and a number is appended when the
+     *             name is taken or is a word of the selection language.
+     * @return The name the object got.
+     * @throws std::invalid_argument if @p text holds no atoms.
      */
-    void add_frames(std::string_view text);
+    auto add_structure(std::string_view text,
+                       std::string_view name = "structure") -> std::string;
 
+    /**
+     * Appends the models of another file to an object as further frames.
+     *
+     * @param object_name The object; empty = the one added last.
+     * @throws std::invalid_argument if the atom count differs or there is
+     *         no such object.
+     */
+    void add_frames(std::string_view text, std::string_view object_name = {});
+
+    /** Returns the number of frames of the object that has the most. */
     [[nodiscard]] auto frame_count() const -> int;
     [[nodiscard]] auto frame() const -> int { return frame_; }
 
     /**
      * Shows frame @p frame (from 0); the view and display stay as they are.
+     * Objects with fewer frames hold their last one.
      *
      * @throws std::invalid_argument if there is no such frame.
      */
@@ -67,6 +97,56 @@ public:
     [[nodiscard]] auto structure() const -> const Structure& {
         return structure_;
     }
+
+    /**
+     * Describes what is loaded, as JSON, for building lists and menus:
+     * `{"atoms", "frame", "frame_count", "selections": {name: atoms},
+     * "objects": [{"name", "atoms", "hidden_atoms", "frames", "select",
+     * "chains": [{"chain", "kind", "residues", "atoms", "hidden_atoms",
+     * "sequence", "residue_names", "select"}]}]}`.
+     *
+     * An object's `chains` has one row per chain id and kind of residue
+     * (nucleic, protein, water, other). `sequence` is one letter per
+     * residue for the polymers, `residue_names` the ligands and ions of an
+     * "other" row, `hidden_atoms` how many disable() has hidden, and
+     * `select` a selection of exactly that row.
+     */
+    [[nodiscard]] auto summary_json() const -> std::string;
+
+    /*-----------------------------------------------------------------------
+     *  Moving objects
+     *----------------------------------------------------------------------*/
+
+    /**
+     * Returns where an object sits relative to its file coordinates.
+     *
+     * @throws std::invalid_argument if there is no such object (as do the
+     *         other functions that take an object name).
+     */
+    [[nodiscard]] auto object_placement(std::string_view name) const
+        -> PlacementNumbers;
+
+    /** Places an object: scene position = rotation * file position + shift. */
+    void set_object_placement(std::string_view name,
+                              const PlacementNumbers& placement);
+
+    /**
+     * Slides an object across the screen.
+     *
+     * @param screen_offset Angstroms to the right, up and toward the viewer.
+     */
+    void shift_object(std::string_view name, Vec3 screen_offset);
+
+    /** Slides an object by a number of pixels, following the pointer. */
+    void move_object(std::string_view name, float pixels_right,
+                     float pixels_down);
+
+    /**
+     * Turns an object about its own center.
+     *
+     * @param degrees Angles about the screen's x, then y, then z axis.
+     */
+    void turn_object(std::string_view name, Vec3 degrees);
 
     /*-----------------------------------------------------------------------
      *  Settings
@@ -99,6 +179,13 @@ public:
                     std::string_view expression = {});
 
     /**
+     * Changes the image size, keeping everything else.
+     *
+     * @throws std::invalid_argument if a side is outside 1..16384.
+     */
+    void resize(int width, int height);
+
+    /**
      * Sets the number per residue that the "value" color scheme draws.
      *
      * @param values One entry per residue in file order, NaN for no data;
@@ -116,7 +203,7 @@ public:
      *
      * @return The number of atoms selected.
      * @throws std::invalid_argument if @p expression cannot be read or
-     *         @p name is a word of the selection language.
+     *         @p name is a word of the selection language or an object.
      */
     auto select(std::string_view name, std::string_view expression) -> int;
 
@@ -126,8 +213,12 @@ public:
     /** Removes the highlight; the named selections stay. */
     void deselect();
 
-    /** Forgets a named selection; unknown names are ignored. */
-    void delete_selection(std::string_view name);
+    /**
+     * Forgets a named selection, or removes an object with its atoms.
+     *
+     * @throws std::invalid_argument if nothing has that name.
+     */
+    void delete_named(std::string_view name);
 
     [[nodiscard]] auto selection_names() const -> std::vector<std::string>;
 
@@ -142,6 +233,15 @@ public:
     /** Hides one representation of the selected atoms, or all of them. */
     void hide(std::optional<Representation> representation,
               std::string_view expression);
+
+    /**
+     * Stops drawing the selected atoms without changing how they look, so
+     * enable() brings them back as they were.
+     */
+    void disable(std::string_view expression);
+
+    /** Draws atoms again that disable() hid. */
+    void enable(std::string_view expression);
 
     /**
      * Colors the selected atoms.
@@ -159,26 +259,6 @@ public:
     auto remove(std::string_view expression) -> int;
 
     /**
-     * Returns the atom drawn at a pixel of the image, or -1.
-     *
-     * @param column Pixel from the left edge.
-     * @param row    Pixel from the top edge.
-     */
-    [[nodiscard]] auto pick(int column, int row) -> int;
-
-    /**
-     * Acts as a mouse click at a pixel, the way PyMOL's does: adds the
-     * residue under it to the selection "sele", or takes it out if it was
-     * in; a click on the background removes the highlight.
-     *
-     * @return The clicked atom as "chain/resn`resi/name", or "" for background.
-     */
-    auto click(int column, int row) -> std::string;
-
-    /** Returns an atom as "chain/resn`resi/name", for example "A/G`12/P". */
-    [[nodiscard]] auto atom_label(int atom_index) const -> std::string;
-
-    /**
      * Runs PyMOL-style commands; see commands.hpp for the list.
      *
      * @param commands One command per line, or separated by `;`.
@@ -187,6 +267,64 @@ public:
      *         commands before it have already run.
      */
     auto run(std::string_view commands) -> std::string;
+
+    /**
+     * Replaces a named group of extra shapes: markers, axes, paths.
+     *
+     * @param group Any name; each group is replaced as a whole.
+     * @param json  Shapes as shapes_from_json() reads them; one with no
+     *              shapes removes the group.
+     * @throws std::invalid_argument on an unknown key or a bad value.
+     */
+    void set_shapes(std::string_view group, std::string_view json);
+
+    /*-----------------------------------------------------------------------
+     *  Pointer: what is at a pixel (column from the left, row from the top)
+     *----------------------------------------------------------------------*/
+
+    /** Returns the atom drawn at a pixel, or -1. */
+    [[nodiscard]] auto pick(int column, int row) -> int;
+
+    /**
+     * Describes what is drawn at a pixel, as JSON: `{"kind": "none"}`,
+     * `{"kind": "shape", "group", "tag"}` for a tagged extra shape, or
+     * `{"kind": "atom", ...}` with the keys of atom_json().
+     */
+    [[nodiscard]] auto pick_json(int column, int row) -> std::string;
+
+    /**
+     * Acts as a mouse click at a pixel, the way PyMOL's does: adds what is
+     * under it (an atom, residue, chain or object, by the `pick_level`
+     * setting) to the selection "sele", or takes it out if it was in; a
+     * click on the background removes the highlight.
+     *
+     * @return The clicked atom's label, or "" for anything else.
+     */
+    auto click(int column, int row) -> std::string;
+
+    /**
+     * Marks what is under the pointer (by `pick_level`) with the hover
+     * highlight; a pixel off the image or on the background clears it.
+     *
+     * @return Whether the mark changed, that is, whether to redraw.
+     */
+    auto hover(int column, int row) -> bool;
+
+    /** Marks a selection as hovered, for lists that point at the image. */
+    void hover_atoms(std::string_view expression);
+
+    /** Removes the hover mark. */
+    void clear_hover();
+
+    /** Returns an atom as "object/chain/resn`resi/name". */
+    [[nodiscard]] auto atom_label(int atom_index) const -> std::string;
+
+    /**
+     * Describes an atom as JSON: `{"kind": "atom", "atom", "label",
+     * "object", "chain", "residue_name", "residue_number", "residue_index",
+     * "atom_name", "element" (its symbol), "position": [x, y, z]}`.
+     */
+    [[nodiscard]] auto atom_json(int atom_index) const -> std::string;
 
     /*-----------------------------------------------------------------------
      *  View
@@ -198,7 +336,7 @@ public:
     /** Magnifies the view by @p factor (2 = twice as large); must be > 0. */
     void zoom(float factor);
 
-    /** Slides the structure across the image by a number of pixels. */
+    /** Slides everything across the image by a number of pixels. */
     void pan(float pixels_right, float pixels_down);
 
     /** Returns to the unrotated view that shows everything drawn. */
@@ -219,29 +357,50 @@ public:
     /**
      * Returns the view as 13 numbers, for saving and restoring it later:
      * the rotation matrix row by row (9), the center (3), the view radius.
+     * The rows of the matrix are the scene directions of screen right, up
+     * and toward the viewer.
      */
     [[nodiscard]] auto view() -> std::array<float, 13>;
 
     /** Restores a view that view() returned. */
     void set_view(const std::array<float, 13>& values);
 
+    /** Returns where a scene point is drawn, for labels over the image. */
+    [[nodiscard]] auto project(Vec3 point) -> ImagePoint;
+
     /** Renders the current view; the image is valid until the next call. */
     auto render(RenderQuality quality = RenderQuality::full) -> const Image&;
 
 private:
     [[nodiscard]] auto mask_of(std::string_view expression) const -> AtomMask;
+    [[nodiscard]] auto object_named(std::string_view name) -> Object&;
+    [[nodiscard]] auto object_named(std::string_view name) const
+        -> const Object&;
+    [[nodiscard]] auto unit_at(int atom_index) const -> AtomRange;
+    [[nodiscard]] auto pick_id(int column, int row) -> int;
+    [[nodiscard]] auto angstroms_per_pixel() const -> float;
+    auto set_hovered(AtomRange range) -> bool;
     void highlight(const std::string& selection_name);
+    void fit_view_if_unset();
+    void place_atoms();
+    void add_extra_shapes();
     void rebuild_scene_if_stale();
+    void refresh_marks();
 
     Structure structure_;
     Settings settings_;
     Display display_;
     NamedSelections named_;
+    std::map<std::string, Shapes, std::less<>> shape_groups_;
+    /** The group and tag of pick id -2 - n, for the n-th tagged shape. */
+    std::vector<std::pair<std::string, int>> shape_tags_;
     Scene scene_;
     Camera camera_;
     Renderer renderer_;
+    AtomRange hovered_range_;
     int frame_ = 0;
     bool is_scene_stale_ = true;
+    bool are_marks_stale_ = true;
     bool is_view_unset_ = true;
 };
 

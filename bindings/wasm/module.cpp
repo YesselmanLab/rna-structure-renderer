@@ -1,6 +1,9 @@
 /**
  * @file module.cpp
  * @brief embind module: the Viewer for JavaScript. js/index.js wraps it.
+ *
+ * Text arguments are bound through small lambdas because embind passes
+ * std::string, not the std::string_view the Viewer takes.
  */
 
 #include <emscripten/bind.h>
@@ -13,8 +16,10 @@
 
 #include "rna_render/viewer.hpp"
 
+using emscripten::optional_override;
 using emscripten::val;
 using rna_render::Viewer;
+using Text = const std::string&;
 
 namespace {
 
@@ -37,18 +42,31 @@ void set_residue_values(Viewer& viewer, const val& values) {
         emscripten::convertJSArrayToNumberVector<float>(values));
 }
 
+/** Copies a JavaScript array of numbers into a fixed-size one. */
+template <std::size_t Count>
+auto numbers_from(const val& values) -> std::array<float, Count> {
+    const std::vector<float> given =
+        emscripten::convertJSArrayToNumberVector<float>(values);
+    std::array<float, Count> numbers{};
+    std::copy_n(given.begin(), std::min(given.size(), Count), numbers.begin());
+    return numbers;
+}
+
 auto view(Viewer& viewer) -> val {
     const std::array<float, 13> values = viewer.view();
     return val::array(values.begin(), values.end());
 }
 
-void set_view(Viewer& viewer, const val& values) {
-    const std::vector<float> numbers =
-        emscripten::convertJSArrayToNumberVector<float>(values);
-    std::array<float, 13> view{};
-    std::copy_n(numbers.begin(), std::min(numbers.size(), view.size()),
-                view.begin());
-    viewer.set_view(view);
+auto object_placement(Viewer& viewer, Text name) -> val {
+    const rna_render::PlacementNumbers values = viewer.object_placement(name);
+    return val::array(values.begin(), values.end());
+}
+
+/** Returns [column, row, depth] of a scene point on the image. */
+auto project(Viewer& viewer, float x, float y, float z) -> val {
+    const rna_render::ImagePoint point = viewer.project({x, y, z});
+    const std::array<float, 3> values = {point.column, point.row, point.depth};
+    return val::array(values.begin(), values.end());
 }
 
 auto default_settings_json() -> std::string {
@@ -61,42 +79,105 @@ EMSCRIPTEN_BINDINGS(rna_structure_renderer) {
     emscripten::function("defaultSettingsJson", &default_settings_json);
     emscripten::class_<Viewer>("Viewer")
         .constructor<>()
+        // Structures and frames
         .function("loadStructure",
-                  emscripten::optional_override(
-                      [](Viewer& viewer, const std::string& text) {
-                          viewer.load_structure(text);
-                      }))
-        .function("setSettingsJson",
-                  emscripten::optional_override(
-                      [](Viewer& viewer, const std::string& json) {
-                          viewer.set_settings_json(json);
-                      }))
-        .function("settingsJson", &Viewer::settings_json)
-        .function("setResidueValues", &set_residue_values)
-        .function("run", emscripten::optional_override(
-                             [](Viewer& viewer, const std::string& commands) {
-                                 return viewer.run(commands);
-                             }))
-        .function("countAtoms",
-                  emscripten::optional_override(
-                      [](Viewer& viewer, const std::string& expression) {
-                          return viewer.count_atoms(expression);
-                      }))
-        .function("atomLabel", &Viewer::atom_label)
-        .function("pick", &Viewer::pick)
-        .function("click", &Viewer::click)
-        .function("addFrames", emscripten::optional_override(
-                                   [](Viewer& viewer, const std::string& text) {
-                                       viewer.add_frames(text);
-                                   }))
+                  optional_override([](Viewer& viewer, Text text, Text name) {
+                      viewer.load_structure(text, name);
+                  }))
+        .function("addStructure",
+                  optional_override([](Viewer& viewer, Text text, Text name) {
+                      return viewer.add_structure(text, name);
+                  }))
+        .function("addFrames",
+                  optional_override([](Viewer& viewer, Text text, Text object) {
+                      viewer.add_frames(text, object);
+                  }))
         .function("frameCount", &Viewer::frame_count)
         .function("frame", &Viewer::frame)
         .function("setFrame", &Viewer::set_frame)
+        .function("summaryJson", &Viewer::summary_json)
+        // Moving objects
+        .function("objectPlacement", &object_placement)
+        .function("setObjectPlacement",
+                  optional_override(
+                      [](Viewer& viewer, Text name, const val& placement) {
+                          viewer.set_object_placement(
+                              name, numbers_from<12>(placement));
+                      }))
+        .function("moveObject", optional_override([](Viewer& viewer, Text name,
+                                                     float right, float down) {
+                      viewer.move_object(name, right, down);
+                  }))
+        .function("turnObject", optional_override([](Viewer& viewer, Text name,
+                                                     float x, float y) {
+                      viewer.turn_object(name, {x, y, 0.0F});
+                  }))
+        // Settings
+        .function("setSettingsJson",
+                  optional_override([](Viewer& viewer, Text json) {
+                      viewer.set_settings_json(json);
+                  }))
+        .function("settingsJson", &Viewer::settings_json)
+        .function("resize", &Viewer::resize)
+        .function("setResidueValues", &set_residue_values)
+        // Selecting and editing
+        .function("run", optional_override([](Viewer& viewer, Text commands) {
+                      return viewer.run(commands);
+                  }))
+        .function("select",
+                  optional_override([](Viewer& viewer, Text name, Text atoms) {
+                      return viewer.select(name, atoms);
+                  }))
+        .function("deselect", &Viewer::deselect)
+        .function("countAtoms",
+                  optional_override([](Viewer& viewer, Text atoms) {
+                      return viewer.count_atoms(atoms);
+                  }))
+        .function("disable", optional_override([](Viewer& viewer, Text atoms) {
+                      viewer.disable(atoms);
+                  }))
+        .function("enable", optional_override([](Viewer& viewer, Text atoms) {
+                      viewer.enable(atoms);
+                  }))
+        .function("color",
+                  optional_override([](Viewer& viewer, Text color, Text atoms) {
+                      viewer.color(color, atoms);
+                  }))
+        .function("remove", optional_override([](Viewer& viewer, Text atoms) {
+                      return viewer.remove(atoms);
+                  }))
+        .function("deleteNamed",
+                  optional_override([](Viewer& viewer, Text name) {
+                      viewer.delete_named(name);
+                  }))
+        .function("zoomTo", optional_override([](Viewer& viewer, Text atoms) {
+                      viewer.zoom_to(atoms);
+                  }))
+        .function("setShapes",
+                  optional_override([](Viewer& viewer, Text group, Text json) {
+                      viewer.set_shapes(group, json);
+                  }))
+        // Pointer
+        .function("atomLabel", &Viewer::atom_label)
+        .function("pick", &Viewer::pick)
+        .function("pickJson", &Viewer::pick_json)
+        .function("click", &Viewer::click)
+        .function("hover", &Viewer::hover)
+        .function("hoverAtoms",
+                  optional_override([](Viewer& viewer, Text atoms) {
+                      viewer.hover_atoms(atoms);
+                  }))
+        .function("clearHover", &Viewer::clear_hover)
+        // View
         .function("rotate", &Viewer::rotate)
         .function("zoom", &Viewer::zoom)
         .function("pan", &Viewer::pan)
         .function("resetView", &Viewer::reset_view)
         .function("view", &view)
-        .function("setView", &set_view)
+        .function("setView",
+                  optional_override([](Viewer& viewer, const val& values) {
+                      viewer.set_view(numbers_from<13>(values));
+                  }))
+        .function("project", &project)
         .function("render", &render);
 }

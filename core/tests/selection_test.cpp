@@ -74,6 +74,31 @@ void run_tests(const std::string& fixture_dir) {
     CHECK(is_selection_word("resi") && !is_selection_word("mine"),
           "language words are told from free names");
 
+    // Two files as two objects; the second has no chain id.
+    Structure both = parse_structure(
+        testing::read_fixture(fixture_dir + "/small-hairpin-two-models.cif"),
+        "hairpin");
+    append_structure(
+        both, parse_structure(
+                  testing::read_fixture(fixture_dir + "/two-way-junction.pdb"),
+                  "junction"));
+    CHECK_EQUAL(count(both, "all"), 7 + 539, "every object");
+    CHECK_EQUAL(count(both, "hairpin"), 7, "an object's name selects it");
+    CHECK_EQUAL(count(both, "object junction"), 539, "object keyword");
+    CHECK_EQUAL(count(both, "model hairpin+junction"), 546, "a list of them");
+    CHECK_EQUAL(count(both, "junction and name P"), 15, "combined");
+    CHECK_EQUAL(count(both, "not hairpin"), 539, "negated");
+    CHECK_EQUAL(count(both, "/hairpin//X/10/P"), 1, "macro with an object");
+    CHECK_EQUAL(count(both, "chain ''"), 539, "the empty chain id");
+    CHECK_EQUAL(count(both, "object junction and chain '' and nucleic"), 539,
+                "the selection a summary row gives");
+    NamedSelections shadow;
+    shadow["hairpin"] = Selection("name P").select(both);
+    CHECK_EQUAL(count(both, "hairpin", shadow), 17,
+                "a named selection is looked up before an object");
+    CHECK_EQUAL(count(both, "object nothing"), 0,
+                "an absent object selects nothing");
+
     for (const char* bad :
          {"", "chain", "resi x", "resi 1-", "(all", "all all", "and all", "not",
           "all around", "all within 5 chain X"}) {

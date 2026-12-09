@@ -53,6 +53,9 @@ enum class BaseStyle {
 
 enum class Projection { perspective, orthographic };
 
+/** What a click, or the pointer resting on the image, takes hold of. */
+enum class PickLevel { atom, residue, chain, object };
+
 /** One style rule: which atoms, drawn how, colored how. Lengths in angstroms.
  */
 struct Style {
@@ -109,10 +112,13 @@ struct AmbientOcclusion {
     float radius = 5.0F;    ///< angstroms over which surroundings are averaged
 };
 
-/** How the atoms of the active selection are marked in the image. */
+/** How a group of atoms is marked: a ring around them and a tint on them. */
 struct Highlight {
     Color color = {255, 0, 255, 255};
-    float strength = 0.6F;  ///< 0 = no mark, 1 = fully the highlight color
+    /** How far the atoms' own color moves to `color`: 0 = not at all. */
+    float strength = 0.3F;
+    /** Width of the ring of `color` drawn around the atoms; 0 = no ring. */
+    float halo_pixels = 3.0F;
 };
 
 /** Everything that decides what an image looks like. */
@@ -129,6 +135,9 @@ struct Settings {
     Outline outline;
     AmbientOcclusion ambient_occlusion;
     Highlight selection_highlight;
+    /** The mark on what the pointer is over. */
+    Highlight hover_highlight = {{0, 170, 255, 255}, 0.25F, 2.5F};
+    PickLevel pick_level = PickLevel::residue;
     Palette palette;
     std::vector<Style> styles;  ///< applied in order; each adds what it draws
 
@@ -162,6 +171,9 @@ void update_settings_from_json(Settings& settings, std::string_view json);
  *         then unchanged.
  */
 void update_style_from_json(Style& style, std::string_view json);
+
+/** Returns the color @p fraction of the way from @p from to @p to. */
+[[nodiscard]] auto mix(Color from, Color to, float fraction) -> Color;
 
 /**
  * Returns the style options that can be set for a selection of atoms:

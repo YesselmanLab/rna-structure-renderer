@@ -2,12 +2,17 @@
 
 /**
  * @file structure.hpp
- * @brief Atoms, residues, chains and bonds read from a PDB or mmCIF file.
+ * @brief Atoms, residues, chains and bonds read from PDB or mmCIF files.
+ *
+ * A Structure can hold several files at once. Each is an Object: a named
+ * run of atoms that keeps its own movie frames and can be placed anywhere
+ * as a rigid body.
  */
 
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "rna_render/math.hpp"
@@ -39,6 +44,35 @@ struct Residue {
 /** A chain, as named in the file (author chain id for mmCIF). */
 struct Chain {
     std::string id;
+    int object_index = 0;
+};
+
+/** A rigid move: scene position = rotation * file position + translation. */
+struct Placement {
+    Mat3 rotation;
+    Vec3 translation;
+};
+
+/** One loaded file within a structure: a named run of consecutive atoms. */
+struct Object {
+    std::string name;
+    int first_atom = 0;
+    int atom_count = 0;
+    /** Where the file's coordinates sit in the scene; identity as loaded. */
+    Placement placement;
+    /**
+     * File coordinates of every model, one position per atom: the frames
+     * of a movie. Never empty; frame 0 is the first model.
+     */
+    std::vector<std::vector<Vec3>> frames;
+    /** Models left out of `frames` because their atom count differed. */
+    int skipped_model_count = 0;
+};
+
+/** A run of consecutive atoms, [first, end); empty when first == end. */
+struct AtomRange {
+    int first = 0;
+    int end = 0;
 };
 
 /** A covalent bond between two atom indices, first < second. */
@@ -47,24 +81,24 @@ struct Bond {
     int second = 0;
 };
 
-/** A parsed structure: the first model of the file. */
+/**
+ * Everything loaded: one object per file, their atoms one after another.
+ *
+ * Atom positions are scene coordinates: the shown frame of each object,
+ * moved by its placement (see show_frame).
+ */
 struct Structure {
     std::vector<Atom> atoms;
     std::vector<Residue> residues;
     std::vector<Chain> chains;
+    std::vector<Object> objects;
+    /** Bonds within objects; none join two objects. */
     std::vector<Bond> bonds;
     /**
      * Optional number per residue (for example a DMS reactivity) used by the
      * "value" color scheme. Empty, or one entry per residue; NaN = no data.
      */
     std::vector<float> residue_values;
-    /**
-     * Coordinates of every model in the file, one position per atom: the
-     * frames of a movie. Never empty; frame 0 is the first model.
-     */
-    std::vector<std::vector<Vec3>> frames;
-    /** Models left out of `frames` because their atom count differed. */
-    int skipped_model_count = 0;
 };
 
 /**
@@ -74,27 +108,71 @@ struct Structure {
  * finds bonds by distance in the first model. Later models become frames.
  *
  * @param text Whole file content.
+ * @param name Name of the one object the structure holds.
  * @return The structure.
  * @throws std::invalid_argument if @p text holds no atoms.
  */
-[[nodiscard]] auto parse_structure(std::string_view text) -> Structure;
+[[nodiscard]] auto parse_structure(std::string_view text,
+                                   std::string_view name = "structure")
+    -> Structure;
 
 /**
- * Moves every atom to its position in a frame.
+ * Adds the objects of @p more after those of @p structure.
  *
- * @throws std::invalid_argument if @p frame is not in 0..frames.size()-1.
+ * Object names are not checked: the caller keeps them unique.
+ */
+void append_structure(Structure& structure, Structure more);
+
+/** Returns the index of the object called @p name, or -1. */
+[[nodiscard]] auto find_object(const Structure& structure,
+                               std::string_view name) -> int;
+
+/**
+ * Erases the items flagged for dropping, keeping the order of the rest.
+ *
+ * @param items      Items to thin out.
+ * @param is_dropped One flag per item; not zero = erase it.
+ */
+template <class Item>
+void erase_flagged(std::vector<Item>& items, const char* is_dropped) {
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        if (is_dropped[i] != 0) continue;
+        // Moving an item onto itself would empty it.
+        if (kept != i) items[kept] = std::move(items[i]);
+        ++kept;
+    }
+    items.resize(kept);
+}
+
+/** Returns the atoms of the chain that residue @p residue_index is in. */
+[[nodiscard]] auto chain_atoms(const Structure& structure, int residue_index)
+    -> AtomRange;
+
+/** Returns the number of frames of the object that has the most. */
+[[nodiscard]] auto frame_count(const Structure& structure) -> int;
+
+/**
+ * Moves every atom to its scene position in a frame: the frame's file
+ * coordinates, moved by the object's placement. An object with fewer
+ * frames holds its last one. Call again after changing a placement.
+ *
+ * @throws std::invalid_argument if @p frame is not in 0..frame_count()-1.
  */
 void show_frame(Structure& structure, int frame);
 
 /**
- * Appends the frames of @p more, for example the next file of a trajectory.
+ * Appends the frames of @p more to one object, for example the next file
+ * of a trajectory.
  *
  * @throws std::invalid_argument if the atom counts differ.
  */
-void append_frames(Structure& structure, const Structure& more);
+void append_frames(Structure& structure, int object_index,
+                   const Structure& more);
 
 /**
- * Deletes atoms, with their bonds and the residues left empty.
+ * Deletes atoms, with their bonds and the residues, chains and objects
+ * left empty.
  *
  * @param is_removed One flag per atom; non-zero deletes it. Atom and
  *                   residue indices change: atoms that stay keep their order.

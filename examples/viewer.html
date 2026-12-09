@@ -1,13 +1,15 @@
 <!doctype html>
 <!--
-  Demo of the JavaScript package: load a structure by PDB ID or from a file,
-  edit it with PyMOL-style commands or by clicking, play multi-model files
-  as movies, and edit the settings JSON beside it.
+  Demo of the JavaScript package: load structures by PDB ID or from files,
+  several at once; hide, color, zoom to and delete them or their chains from
+  the list on the left; edit with PyMOL-style commands or by clicking; move
+  one structure against another; play multi-model files as movies; and edit
+  the settings JSON.
 
   Run:   ./js/build.sh && python3 -m http.server 8795   (from the repository root)
   Open:  http://localhost:8795/examples/viewer.html
-  Drag turns, shift-drag slides, the wheel zooms, double click resets,
-  a click selects a residue.
+  Drag turns, shift-drag slides, the wheel zooms, double click resets, a
+  click selects. With Alt held the drags move the structure under the pointer.
 -->
 <html lang="en">
 <head>
@@ -15,29 +17,33 @@
 <title>rna-structure-renderer demo</title>
 <style>
   body { margin: 0; display: flex; height: 100vh; font: 14px system-ui, sans-serif; color: #222; }
-  main { flex: 1; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; background: #f4f4f2; min-width: 0; }
-  canvas { width: 800px; height: 600px; max-width: 100%; background: #fff; box-shadow: 0 1px 6px #0002; cursor: grab; touch-action: none; }
-  aside { width: 360px; padding: 16px; display: flex; flex-direction: column; gap: 10px; border-left: 1px solid #ddd; }
+  #objects { width: 250px; padding: 12px 8px; overflow-y: auto; border-right: 1px solid #ddd; }
+  main { flex: 1; display: flex; flex-direction: column; background: #f4f4f2; min-width: 0; }
+  /* The canvas is sized by CSS alone; the viewer follows that size. */
+  #stage { flex: 1; position: relative; min-height: 0; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; background: #fff; cursor: grab; touch-action: none; }
+  aside { width: 340px; padding: 14px; display: flex; flex-direction: column; gap: 9px; border-left: 1px solid #ddd; overflow-y: auto; }
   h1 { font-size: 16px; margin: 0; }
-  textarea { flex: 1; font: 12px ui-monospace, monospace; resize: none; padding: 8px; border: 1px solid #ccc; border-radius: 4px; }
-  button { padding: 4px 10px; border: 1px solid #bbb; border-radius: 4px; background: #fff; cursor: pointer; }
-  button:hover { background: #eee; }
+  textarea { flex: 1; min-height: 120px; font: 12px ui-monospace, monospace; resize: none; padding: 8px; border: 1px solid #ccc; border-radius: 4px; }
+  aside button, #movie button { padding: 4px 10px; border: 1px solid #bbb; border-radius: 4px; background: #fff; cursor: pointer; }
+  aside button:hover, #movie button:hover { background: #eee; }
   #presets { display: flex; flex-wrap: wrap; gap: 6px; }
-  #status { min-height: 2.6em; color: #666; white-space: pre-wrap; }
+  #status { min-height: 1.4em; color: #666; white-space: pre-wrap; }
   .row { display: flex; gap: 6px; align-items: center; }
   .row input[type=text] { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; font: 12px ui-monospace, monospace; }
   .row > label, label.row { white-space: nowrap; }
-  #movie { width: 800px; max-width: 100%; visibility: hidden; }
+  #movie { padding: 6px 12px; display: none; }
   #movie input { flex: 1; }
-  #log { height: 7.5em; overflow-y: auto; margin: 0; padding: 6px 8px; background: #f7f7f5; border: 1px solid #ddd; border-radius: 4px; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+  #log { height: 6.5em; flex: none; overflow-y: auto; margin: 0; padding: 6px 8px; background: #f7f7f5; border: 1px solid #ddd; border-radius: 4px; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
   #log .error { color: #b00020; }
   small { color: #777; }
   #status.error { color: #b00020; }
 </style>
 </head>
 <body>
+<nav id="objects"></nav>
 <main>
-  <canvas id="canvas"></canvas>
+  <div id="stage"><canvas id="canvas"></canvas></div>
   <div id="movie" class="row">
     <button id="play">Play</button>
     <input id="frame" type="range" min="0" value="0">
@@ -51,14 +57,23 @@
     <input id="pdb-id" type="text" placeholder="1y26" maxlength="12" spellcheck="false">
     <button>Fetch</button>
   </form>
-  <label class="row">or a file <input id="file" type="file" accept=".pdb,.cif,.ent,.mmcif"></label>
+  <label class="row">or files <input id="file" type="file" multiple accept=".pdb,.cif,.ent,.mmcif"></label>
+  <label class="row"><input id="add" type="checkbox"> add to what is loaded</label>
+  <div class="row">
+    <label for="pick-level">A click takes</label>
+    <select id="pick-level">
+      <option>atom</option><option selected>residue</option><option>chain</option><option>object</option>
+    </select>
+    <label class="row"><input id="move" type="checkbox"> drags move structures</label>
+  </div>
   <form id="command" class="row">
     <input id="command-text" type="text" spellcheck="false" autocomplete="off"
            placeholder="color red, resi 20-30 and not backbone">
     <button>Run</button>
   </form>
-  <small>select · show · hide · as · color · set · remove · zoom · orient · turn · frame.
-    Sizes take a selection: <code>set stick_radius, 0.5, sele</code>. ↑ recalls a command.</small>
+  <small>select · show · hide · as · color · set · remove · disable · enable · delete · translate ·
+    rotate · zoom · orient · turn · frame. A structure's name selects it:
+    <code>color red, 1y26 and chain A</code>. ↑ recalls a command.</small>
   <pre id="log"></pre>
   <div id="presets"></div>
   <label for="settings">Settings (edits apply as you type and undo command edits)</label>
@@ -66,7 +81,8 @@
   <div id="status"></div>
 </aside>
 <script type="module">
-import { createViewer } from "../js/index.js";
+import { createViewer, objectNameOf } from "../js/index.js";
+import { createPanel } from "../js/panel.js";
 
 // Each preset is a complete settings object; anything left out is a default.
 const PRESETS = {
@@ -87,18 +103,21 @@ const PRESETS = {
 const canvas = document.getElementById("canvas");
 const settingsBox = document.getElementById("settings");
 const status = document.getElementById("status");
+const pickLevel = document.getElementById("pick-level");
 
-// Render at the screen's real pixel density, so the image is sharp.
-canvas.width = 800 * devicePixelRatio;
-canvas.height = 600 * devicePixelRatio;
-const viewer = await createViewer(canvas);
+// autoResize renders at the size the canvas is shown at, times the
+// screen's pixel density, so the image is sharp and fills its place.
+const viewer = await createViewer(canvas, { autoResize: true });
+createPanel(viewer, document.getElementById("objects"));
 
 function applySettingsText() {
   try {
-    const started = performance.now();
     viewer.setSettings(JSON.parse(settingsBox.value));
+    const started = performance.now();
+    viewer.drawNow();
     status.className = "";
     status.textContent = `${canvas.width} x ${canvas.height} px, frame ${(performance.now() - started).toFixed(0)} ms`;
+    pickLevel.value = viewer.getSettings().pick_level;
   } catch (error) {
     status.className = "error";
     status.textContent = error.message;
@@ -117,6 +136,10 @@ for (const [name, settings] of Object.entries(PRESETS)) {
   document.getElementById("presets").append(button);
 }
 settingsBox.addEventListener("input", applySettingsText);
+pickLevel.addEventListener("change", () => viewer.run(`set pick_level, ${pickLevel.value}`));
+document.getElementById("move").addEventListener("change", (event) => {
+  viewer.mouseMode = event.target.checked ? "move" : "view";
+});
 
 const log = document.getElementById("log");
 function report(text, isError = false) {
@@ -128,7 +151,7 @@ function report(text, isError = false) {
   log.scrollTop = log.scrollHeight;
 }
 
-// The movie bar appears only for structures with more than one frame.
+// The movie bar appears only when something loaded has more than one frame.
 const playButton = document.getElementById("play");
 const frameSlider = document.getElementById("frame");
 function showFrame(frame) {
@@ -136,37 +159,47 @@ function showFrame(frame) {
   document.getElementById("frame-label").textContent = `frame ${frame + 1} / ${viewer.frameCount}`;
 }
 function showMovieBar() {
-  document.getElementById("movie").style.visibility = viewer.frameCount > 1 ? "visible" : "hidden";
+  document.getElementById("movie").style.display = viewer.frameCount > 1 ? "flex" : "none";
   frameSlider.max = viewer.frameCount - 1;
-  playButton.textContent = "Play";
+  playButton.textContent = viewer.isPlaying ? "Pause" : "Play";
   showFrame(viewer.frame);
 }
-viewer.onFrame = showFrame;
+viewer.on("frame", showFrame);
+viewer.on("change", showMovieBar);
 frameSlider.addEventListener("input", () => viewer.setFrame(Number(frameSlider.value)));
 playButton.addEventListener("click", () => {
   if (viewer.isPlaying) viewer.stop(); else viewer.play(12);
   playButton.textContent = viewer.isPlaying ? "Pause" : "Play";
 });
 
-/** Runs a loading step, then applies the settings box to the new structure. */
-async function loadWith(step, name) {
+/**
+ * Runs a loading step. A structure that replaces the others takes the
+ * settings box afresh; one that is added leaves every edit as it is.
+ */
+async function loadWith(step, isAdded) {
   try {
-    await step();
-    applySettingsText();
-    showMovieBar();
-    report(`loaded ${name}: ${viewer.countAtoms("all")} atoms, ${viewer.frameCount} frame(s)`);
+    const name = await step();
+    if (!isAdded) applySettingsText();
+    report(`${isAdded ? "added" : "loaded"} ${name}: ${viewer.countAtoms(name)} atoms`);
   } catch (error) {
     report(error.message, true);
   }
 }
-document.getElementById("file").addEventListener("change", (event) => {
-  const [file] = event.target.files;
-  if (file !== undefined) loadWith(async () => viewer.loadStructure(await file.text()), file.name);
+const addBox = document.getElementById("add");
+document.getElementById("file").addEventListener("change", async (event) => {
+  let isAdded = addBox.checked;
+  for (const file of event.target.files) {
+    const text = await file.text();
+    const name = objectNameOf(file.name);
+    await loadWith(() => (isAdded ? viewer.addStructure(text, name) : viewer.loadStructure(text, name)), isAdded);
+    isAdded = true; // only the first file may replace what was loaded
+  }
+  event.target.value = "";
 });
 document.getElementById("fetch").addEventListener("submit", (event) => {
   event.preventDefault();
   const id = document.getElementById("pdb-id").value;
-  loadWith(() => viewer.fetch(id), id);
+  loadWith(() => viewer.fetch(id, { add: addBox.checked }), addBox.checked);
 });
 
 const commandText = document.getElementById("command-text");
@@ -182,7 +215,7 @@ document.getElementById("command").addEventListener("submit", (event) => {
   report(`> ${command}`);
   try {
     report(viewer.run(command));
-    showFrame(viewer.frame);
+    pickLevel.value = viewer.getSettings().pick_level;
   } catch (error) {
     report(error.message, true);
   }
@@ -194,13 +227,14 @@ commandText.addEventListener("keydown", (event) => {
   historyAt = Math.min(Math.max(historyAt + step, 0), history.length);
   commandText.value = history[historyAt] ?? "";
 });
-viewer.onClick = (label) => report(
-  label === "" ? "selection cleared" : `clicked ${label}: sele has ${viewer.countAtoms("sele")} atoms`);
+viewer.on("click", (label, info) => {
+  if (info.kind === "shape") return;
+  report(label === "" ? "selection cleared" : `clicked ${label}: sele has ${viewer.countAtoms("sele")} atoms`);
+});
 
-await loadWith(async () => viewer.loadStructure(
-  await (await fetch("../core/tests/data/two-way-junction.pdb")).text()), "two-way-junction.pdb");
 settingsBox.value = JSON.stringify(PRESETS["Cartoon"], null, 2);
-applySettingsText();
+const junction = await (await fetch("../core/tests/data/two-way-junction.pdb")).text();
+await loadWith(() => viewer.loadStructure(junction, "junction"), false);
 window.viewer = viewer;  // for experimenting in the browser console
 </script>
 </body>

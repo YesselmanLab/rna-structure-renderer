@@ -28,7 +28,7 @@ struct Keyword {
     Takes takes;
 };
 
-constexpr std::array<Keyword, 76> keywords = {{
+constexpr std::array<Keyword, 78> keywords = {{
     {"all", Kind::all, Takes::nothing},
     {"*", Kind::all, Takes::nothing},
     {"none", Kind::none, Takes::nothing},
@@ -44,7 +44,6 @@ constexpr std::array<Keyword, 76> keywords = {{
     {"other", Kind::other, Takes::nothing},
     {"hetatm", Kind::hetatm, Takes::nothing},
     {"het", Kind::hetatm, Takes::nothing},
-    {"ino.", Kind::inorganic, Takes::nothing},
     {"organic", Kind::organic, Takes::nothing},
     {"org.", Kind::organic, Takes::nothing},
     {"inorganic", Kind::inorganic, Takes::nothing},
@@ -60,6 +59,9 @@ constexpr std::array<Keyword, 76> keywords = {{
     {"sugar", Kind::sugar, Takes::nothing},
     {"phosphate", Kind::phosphate, Takes::nothing},
     {"base", Kind::base, Takes::nothing},
+    {"model", Kind::object, Takes::list},
+    {"object", Kind::object, Takes::list},
+    {"m.", Kind::object, Takes::list},
     {"chain", Kind::chain, Takes::list},
     {"c.", Kind::chain, Takes::list},
     {"resi", Kind::residue, Takes::list},
@@ -418,7 +420,9 @@ private:
         if (is_numeric) {
             node.ranges.push_back(parse_range(item));
         } else {
-            node.words.push_back(item);
+            // As in PyMOL, '' names the empty chain id of some PDB files.
+            const bool is_empty_name = item == "''" || item == "\"\"";
+            node.words.push_back(is_empty_name ? "" : item);
         }
     }
 
@@ -426,7 +430,7 @@ private:
      * Reads a PyMOL-style macro. With a leading slash the fields are
      * /object/segment/chain/resi/name from the left; without one they are
      * chain/resi/name from the right, so "10/P" is residue 10, atom P.
-     * Object and segment are accepted and ignored: there is one structure.
+     * The segment field is accepted and ignored.
      */
     auto parse_macro(const std::string& word) -> int {
         std::vector<std::string> fields(1);
@@ -450,11 +454,11 @@ private:
                                         "' has too many '/' fields");
         }
         constexpr std::array<Kind, field_count> field_kinds = {
-            Kind::all, Kind::all, Kind::chain, Kind::residue, Kind::name};
+            Kind::object, Kind::all, Kind::chain, Kind::residue, Kind::name};
         Node all;
         int result = add_node(all);
-        for (std::size_t i = 2; i < field_count; ++i) {
-            if (fields[i].empty()) continue;
+        for (std::size_t i = 0; i < field_count; ++i) {
+            if (fields[i].empty() || field_kinds[i] == Kind::all) continue;
             Node node;
             node.kind = field_kinds[i];
             for (const std::string& item : split_words(fields[i])) {
@@ -522,12 +526,18 @@ private:
     [[nodiscard]] auto named_selection(const std::string& name) const
         -> AtomMask {
         const auto found = named_.find(name);
-        if (found == named_.end()) {
+        if (found != named_.end()) return found->second;
+        // As in PyMOL, an object's name selects its atoms.
+        const int object_index = find_object(structure_, name);
+        if (object_index < 0) {
             throw std::invalid_argument(
                 "selection: '" + name +
-                "' is not a selection word or a named selection");
+                "' is not a selection word, a named selection or an object");
         }
-        return found->second;
+        const Object& object = structure_.objects[object_index];
+        AtomMask mask(atom_count(), 0);
+        std::fill_n(mask.begin() + object.first_atom, object.atom_count, 1);
+        return mask;
     }
 
     template <class Combine>
@@ -688,6 +698,13 @@ private:
             case Kind::base:
                 return residue.kind == ResidueKind::nucleic &&
                        is_part(AtomPart::sidechain);
+            case Kind::object:
+                return matches_any(
+                    node.words,
+                    structure_
+                        .objects[structure_.chains[residue.chain_index]
+                                     .object_index]
+                        .name);
             case Kind::chain:
                 return matches_any(node.words,
                                    structure_.chains[residue.chain_index].id);

@@ -12,6 +12,11 @@ Example:
     viewer.run("as sticks; color red, resi 20-30; set stick_radius, 0.5, resi 25")
     viewer.save_movie("spin.gif", image_count=36, turn=10)
 
+    name = viewer.add("docked-ligand.pdb")  # a second structure, an object
+    viewer.shift_object(name, right=12.0)  # moved as a rigid body
+    viewer.color("orange", f"{name} and not backbone")  # its name selects it
+    viewer.disable("1y26 and solvent")  # hidden; enable() brings it back
+
 `default_settings()` returns every option with its default; `Viewer.run`
 lists the commands.
 """
@@ -43,26 +48,146 @@ def default_settings() -> dict[str, Any]:
 
 
 class Viewer:
-    """One structure, its settings and a view of it."""
+    """Structures, their settings and a view of them.
+
+    Each structure is an object with a name; the name is a selection of its
+    atoms ("1y26 and chain A"), and `summary` lists them.
+    """
 
     def __init__(
         self,
         structure: str | Path,
         settings: dict[str, Any] | None = None,
+        name: str | None = None,
     ) -> None:
         """Load a structure.
 
         Args:
             structure: Path of a PDB or mmCIF file, or the file's text.
             settings: Any subset of `default_settings()`.
+            name: Name for the object; by default the file's name without
+                its ending, or "structure" for text (see `add`).
 
         Raises:
             ValueError: If the structure has no atoms or a setting is wrong.
         """
         self._core = _core.Viewer()
-        self._core.load_structure(_structure_text(structure))
+        text, default_name = _structure_text_and_name(structure)
+        self._core.load_structure(text, name or default_name)
         if settings is not None:
             self.settings = settings
+
+    def add(self, structure: str | Path, name: str | None = None) -> str:
+        """Add a structure beside those loaded, as a new object.
+
+        Args:
+            structure: Path of a PDB or mmCIF file, or the file's text.
+            name: Wanted name; by default as for `Viewer()`. Characters a
+                selection cannot hold become "_", and a number is added if
+                the name is taken.
+
+        Returns:
+            The name the object got.
+
+        Raises:
+            ValueError: If the structure has no atoms.
+        """
+        text, default_name = _structure_text_and_name(structure)
+        return self._core.add_structure(text, name or default_name)
+
+    def add_pdb_entry(self, pdb_id: str) -> str:
+        """Add a structure from the Protein Data Bank; see `fetch` and `add`."""
+        pdb_id = pdb_id.strip().lower()
+        return self._core.add_structure(_fetched_text(pdb_id), pdb_id)
+
+    @property
+    def summary(self) -> dict[str, Any]:
+        """What is loaded: objects, their chains and the named selections.
+
+        `{"atoms", "frame", "frame_count", "selections": {name: atoms},
+        "objects": [{"name", "atoms", "hidden_atoms", "frames", "select",
+        "chains": [{"chain", "kind", "residues", "atoms", "hidden_atoms",
+        "sequence", "residue_names", "select"}]}]}`; each "select" is a
+        selection of exactly that row.
+        """
+        return json.loads(self._core.summary_json())
+
+    def delete(self, name: str) -> None:
+        """Remove an object with its atoms, or forget a named selection.
+
+        Raises:
+            ValueError: If nothing has that name.
+        """
+        self._core.delete_named(name)
+
+    def remove(self, expression: str) -> int:
+        """Delete the selected atoms; return how many there were."""
+        return self._core.remove(expression)
+
+    def disable(self, expression: str = "all") -> None:
+        """Stop drawing the selected atoms; `enable` shows them as they were."""
+        self._core.disable(expression)
+
+    def enable(self, expression: str = "all") -> None:
+        """Draw atoms again that `disable` hid."""
+        self._core.enable(expression)
+
+    def color(self, color: str, expression: str = "all") -> None:
+        """Color the selected atoms.
+
+        Args:
+            color: A color ("red", "#3050f8") or a scheme: element,
+                nucleotide, chain, position, value.
+            expression: The atoms.
+        """
+        self._core.color(color, expression)
+
+    def object_placement(self, name: str) -> np.ndarray:
+        """Return where an object sits, as a 3 x 4 array [rotation | shift].
+
+        A scene position is rotation @ (position in the file) + shift.
+        """
+        return np.array(self._core.object_placement(name)).reshape(3, 4)
+
+    def set_object_placement(self, name: str, placement: np.ndarray) -> None:
+        """Place an object; `placement` is as `object_placement` returns it."""
+        numbers = np.asarray(placement, dtype=np.float32)
+        if numbers.shape != (3, 4):
+            raise ValueError(f"a placement is a 3 x 4 array, not {numbers.shape}")
+        self._core.set_object_placement(name, numbers.ravel().tolist())
+
+    def shift_object(
+        self, name: str, right: float = 0.0, up: float = 0.0, toward: float = 0.0
+    ) -> None:
+        """Slide an object, in angstroms, along the screen's axes."""
+        self._core.shift_object(name, right, up, toward)
+
+    def turn_object(
+        self, name: str, x: float = 0.0, y: float = 0.0, z: float = 0.0
+    ) -> None:
+        """Turn an object about its own center, in degrees about the screen's axes."""
+        self._core.turn_object(name, x, y, z)
+
+    def set_shapes(self, group: str, shapes: dict[str, Any]) -> None:
+        """Replace a named group of extra shapes: markers, axes, paths.
+
+        Args:
+            group: Any name; each group is replaced as a whole.
+            shapes: `{"spheres": [{"center", "radius"}], "cylinders":
+                [{"start", "end", "radius"}], "cones": [{"base", "tip",
+                "radius"}], "triangles": [{"a", "b", "c"}]}`, points as
+                [x, y, z]. Every shape takes a "color" and a "tag", a
+                number `pick_info` reports. `{}` removes the group.
+
+        Raises:
+            ValueError: On an unknown key or a bad value.
+        """
+        self._core.set_shapes(group, json.dumps(shapes))
+
+    def project(self, point: Sequence[float]) -> tuple[float, float, float]:
+        """Return (column, row, depth) of a scene point on the image."""
+        x, y, z = point
+        return self._core.project(x, y, z)
 
     @classmethod
     def fetch(
@@ -84,7 +209,7 @@ class Viewer:
             ValueError: If `pdb_id` is not shaped like a PDB ID.
             urllib.error.URLError: If the download fails.
         """
-        return cls(_fetched_text(pdb_id), settings)
+        return cls(_fetched_text(pdb_id), settings, name=pdb_id.strip().lower())
 
     def run(self, commands: str) -> str:
         """Run PyMOL-style commands, one per line or separated by `;`.
@@ -92,6 +217,8 @@ class Viewer:
         select NAME, SEL · deselect · delete NAME · count_atoms SEL ·
         show/hide/as REPRESENTATION, SEL · color COLOR, SEL ·
         set OPTION, VALUE, SEL · bg_color COLOR · remove SEL ·
+        disable/enable SEL · translate [X, Y, Z], OBJECT ·
+        rotate AXIS, DEGREES, OBJECT ·
         zoom/center/orient SEL · turn AXIS, DEGREES · reset · frame NUMBER.
         Selections use PyMOL's language ("chain A and resi 10-20",
         "byres name P around 5"). `set` sizes take a selection:
@@ -115,8 +242,33 @@ class Viewer:
         return self._core.atoms(expression)
 
     def atom_label(self, atom: int) -> str:
-        """Return an atom as "chain/resn`resi/name"."""
+        """Return an atom as "object/chain/resn`resi/name"."""
         return self._core.atom_label(atom)
+
+    def atom_info(self, atom: int) -> dict[str, Any]:
+        """Describe an atom: object, chain, residue, name, element, position."""
+        return json.loads(self._core.atom_json(atom))
+
+    def pick_info(self, column: int, row: int) -> dict[str, Any]:
+        """Describe what is drawn at a pixel.
+
+        Returns:
+            `{"kind": "none"}`, `{"kind": "shape", "group", "tag"}` for a
+            tagged extra shape, or `{"kind": "atom", ...}` as `atom_info`.
+        """
+        return json.loads(self._core.pick_json(column, row))
+
+    def hover(self, column: int, row: int) -> bool:
+        """Mark what is at a pixel as under the pointer; return whether it changed."""
+        return self._core.hover(column, row)
+
+    def hover_atoms(self, expression: str) -> None:
+        """Mark a selection with the hover highlight: a second highlight color."""
+        self._core.hover_atoms(expression)
+
+    def clear_hover(self) -> None:
+        """Remove the hover highlight."""
+        self._core.clear_hover()
 
     def pick(self, column: int, row: int) -> int | None:
         """Return the index of the atom drawn at a pixel, None for background."""
@@ -124,7 +276,10 @@ class Viewer:
         return None if atom < 0 else atom
 
     def click(self, column: int, row: int) -> str:
-        """Act as a mouse click: toggle the residue at a pixel in "sele".
+        """Act as a mouse click: toggle what is at a pixel in "sele".
+
+        The `pick_level` setting says what a click takes: the atom, its
+        residue (the default), its chain or its object.
 
         Returns:
             The clicked atom's label, or "" for the background (which
@@ -146,9 +301,16 @@ class Viewer:
     def frame(self, frame: int) -> None:
         self._core.set_frame(frame)
 
-    def add_frames(self, structure: str | Path) -> None:
-        """Append the models of another file with the same atoms as frames."""
-        self._core.add_frames(_structure_text(structure))
+    def add_frames(self, structure: str | Path, object_name: str = "") -> None:
+        """Append the models of another file with the same atoms as frames.
+
+        Args:
+            structure: Path of a PDB or mmCIF file, or the file's text.
+            object_name: The object they belong to; by default the one
+                added last.
+        """
+        text, _ = _structure_text_and_name(structure)
+        self._core.add_frames(text, object_name)
 
     def save_movie(
         self,
@@ -254,6 +416,10 @@ class Viewer:
     def view(self, values: Sequence[float]) -> None:
         self._core.set_view(list(values))
 
+    def resize(self, width: int, height: int) -> None:
+        """Set the image size in pixels, keeping every other setting and edit."""
+        self._core.resize(width, height)
+
     def render(self, quality: Quality = "full") -> np.ndarray:
         """Render the current view.
 
@@ -274,12 +440,16 @@ class Viewer:
         return self._core.render_png(False)
 
 
-def _structure_text(structure: str | Path) -> str:
-    """Return file content, reading it when given a path rather than text."""
+def _structure_text_and_name(structure: str | Path) -> tuple[str, str]:
+    """Return file content and an object name for it.
+
+    A path is read and named after the file; text is named "structure".
+    """
     is_text = isinstance(structure, str) and "\n" in structure
     if is_text:
-        return str(structure)
-    return Path(structure).read_text()
+        return str(structure), "structure"
+    path = Path(structure)
+    return path.read_text(), path.stem
 
 
 def _fetched_text(pdb_id: str) -> str:

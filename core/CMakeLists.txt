@@ -4,9 +4,12 @@ add_library(rna_render_core
   src/settings.cpp
   src/display.cpp
   src/scene.cpp
+  src/shapes.cpp
   src/renderer.cpp
   src/png.cpp
   src/viewer.cpp
+  src/viewer_report.cpp
+  src/viewer_view.cpp
   src/commands.cpp
 )
 

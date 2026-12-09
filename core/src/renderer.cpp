@@ -16,6 +16,7 @@ namespace rna_render {
 
 namespace {
 
+using Paint = Renderer::Paint;
 using Sample = Renderer::Sample;
 
 constexpr float empty_depth = -1e30F;
@@ -73,29 +74,78 @@ void for_row_bands(int row_count, Work work) {
  *==========================================================================*/
 
 /**
- * Maps structure coordinates to the sample grid.
+ * Maps scene coordinates to a grid of samples over the image.
  *
  * Perspective is applied per shape: each shape is drawn orthographically at
  * the magnification of its own depth. For the narrow fields of view used on
  * molecules this is indistinguishable from true perspective, and it keeps
  * spheres circular so they can be ray-cast in closed form.
  */
-class SampleGrid {
+class Projector {
 public:
-    SampleGrid(std::vector<Sample>& samples, const Camera& camera,
-               const Settings& settings)
-        : samples_(samples),
-          camera_(camera),
-          width_(settings.width * settings.supersample),
-          height_(settings.height * settings.supersample),
+    /** @param samples_per_pixel Grid samples along one edge of a pixel. */
+    Projector(const Camera& camera, const Settings& settings,
+              int samples_per_pixel)
+        : camera_(camera),
+          width_(settings.width * samples_per_pixel),
+          height_(settings.height * samples_per_pixel),
           samples_per_angstrom_(static_cast<float>(std::min(width_, height_)) /
                                 (2.0F * camera.view_radius)),
           is_perspective_(settings.projection == Projection::perspective) {
         const float half_angle =
             settings.field_of_view_degrees * 3.14159265F / 360.0F;
         eye_distance_ = camera.view_radius / std::tan(half_angle);
+    }
+
+    [[nodiscard]] auto width() const -> int { return width_; }
+    [[nodiscard]] auto height() const -> int { return height_; }
+    [[nodiscard]] auto samples_per_angstrom() const -> float {
+        return samples_per_angstrom_;
+    }
+    [[nodiscard]] auto to_view(Vec3 point) const -> Vec3 {
+        return camera_.rotation * (point - camera_.center);
+    }
+    [[nodiscard]] auto is_too_near(float z) const -> bool {
+        return is_perspective_ &&
+               eye_distance_ - z < near_clip_fraction * eye_distance_;
+    }
+    [[nodiscard]] auto scale_at(float z) const -> float {
+        if (!is_perspective_) return samples_per_angstrom_;
+        return samples_per_angstrom_ * eye_distance_ / (eye_distance_ - z);
+    }
+    [[nodiscard]] auto column_of(float view_x, float scale) const -> float {
+        return static_cast<float>(width_) * 0.5F + view_x * scale;
+    }
+    [[nodiscard]] auto row_of(float view_y, float scale) const -> float {
+        return static_cast<float>(height_) * 0.5F - view_y * scale;
+    }
+
+private:
+    const Camera& camera_;
+    int width_;
+    int height_;
+    float samples_per_angstrom_;
+    bool is_perspective_;
+    float eye_distance_ = 1.0F;
+};
+
+/** Ray-casts shapes into the sample grid: the nearest surface per sample. */
+class SampleGrid {
+public:
+    SampleGrid(std::vector<Sample>& samples, const Camera& camera,
+               const Settings& settings)
+        : view_(camera, settings, settings.supersample),
+          width_(view_.width()),
+          height_(view_.height()),
+          samples_(samples) {
         samples_.resize(static_cast<std::size_t>(width_) * height_);
         band_ = {0, height_};
+    }
+
+    [[nodiscard]] auto width() const -> int { return width_; }
+    [[nodiscard]] auto height() const -> int { return height_; }
+    [[nodiscard]] auto samples_per_angstrom() const -> float {
+        return view_.samples_per_angstrom();
     }
 
     /** Returns a copy that clears and draws only the rows of @p band. */
@@ -107,6 +157,7 @@ public:
 
     /** Empties this grid's band and draws the whole scene into it. */
     void draw(const Scene& scene) {
+        marks_ = &scene.atom_marks;
         std::fill(
             samples_.begin() +
                 static_cast<std::ptrdiff_t>(band_.first) * width_,
@@ -117,18 +168,9 @@ public:
         for (const Triangle& triangle : scene.triangles) draw(triangle);
     }
 
-    [[nodiscard]] auto width() const -> int { return width_; }
-    [[nodiscard]] auto height() const -> int { return height_; }
-    [[nodiscard]] auto samples_per_angstrom() const -> float {
-        return samples_per_angstrom_;
-    }
-    [[nodiscard]] auto to_view(Vec3 point) const -> Vec3 {
-        return camera_.rotation * (point - camera_.center);
-    }
-
     /**
-     * Returns the atom of the nearest shape at one sample of this grid's
-     * band, which must be a single row; -1 when nothing with an atom is there.
+     * Returns the pick id of the nearest shape at one sample of this grid's
+     * band, which must be a single row; -1 when nothing is there.
      */
     [[nodiscard]] auto atom_at(const Scene& scene, int sample_column) -> int {
         Sample& target =
@@ -152,13 +194,21 @@ public:
     }
 
 private:
+    [[nodiscard]] auto paint_of(Color color, int atom) const -> Paint {
+        const bool has_mark = marks_ != nullptr && atom >= 0 &&
+                              static_cast<std::size_t>(atom) < marks_->size();
+        const std::uint8_t mark = has_mark ? (*marks_)[atom] : std::uint8_t{0};
+        return {color.red, color.green, color.blue, mark};
+    }
+
     void draw(const Sphere& sphere) {
-        const Vec3 center = to_view(sphere.center);
-        if (is_too_near(center.z)) return;
-        const float scale = scale_at(center.z);
+        const Vec3 center = view_.to_view(sphere.center);
+        if (view_.is_too_near(center.z)) return;
+        const Paint paint = paint_of(sphere.color, sphere.atom);
+        const float scale = view_.scale_at(center.z);
         const float radius = sphere.radius * scale;
-        const float x = column_of(center.x, scale);
-        const float y = row_of(center.y, scale);
+        const float x = view_.column_of(center.x, scale);
+        const float y = view_.row_of(center.y, scale);
         const int last_row =
             std::min(band_.end - 1, static_cast<int>(y + radius));
         for (int row = std::max(band_.first, static_cast<int>(y - radius));
@@ -180,7 +230,7 @@ private:
                     std::sqrt(std::max(half_chord_squared - dx * dx, 0.0F));
                 const float depth = center.z + dz / scale;
                 if (depth > sample->depth) {
-                    *sample = {depth, dx / radius, -dy / radius, sphere.color};
+                    *sample = {depth, dx / radius, -dy / radius, paint};
                 }
             }
         }
@@ -193,15 +243,15 @@ private:
      * quadratic's terms stay small enough for single precision.
      */
     void draw(const Cylinder& cylinder) {
-        const Vec3 start = to_view(cylinder.start);
-        const Vec3 end = to_view(cylinder.end);
-        if (is_too_near(start.z) || is_too_near(end.z)) return;
-        const float scale = scale_at((start.z + end.z) * 0.5F);
+        const Vec3 start = view_.to_view(cylinder.start);
+        const Vec3 end = view_.to_view(cylinder.end);
+        if (view_.is_too_near(start.z) || view_.is_too_near(end.z)) return;
+        const float scale = view_.scale_at((start.z + end.z) * 0.5F);
         const float radius = cylinder.radius * scale;
-        const float start_x = column_of(start.x, scale_at(start.z));
-        const float start_y = row_of(start.y, scale_at(start.z));
-        const float end_x = column_of(end.x, scale_at(end.z));
-        const float end_y = row_of(end.y, scale_at(end.z));
+        const float start_x = view_.column_of(start.x, view_.scale_at(start.z));
+        const float start_y = view_.row_of(start.y, view_.scale_at(start.z));
+        const float end_x = view_.column_of(end.x, view_.scale_at(end.z));
+        const float end_y = view_.row_of(end.y, view_.scale_at(end.z));
         const Vec3 along = {end_x - start_x, end_y - start_y,
                             (end.z - start.z) * scale};
         const float axis_length = length(along);
@@ -211,6 +261,7 @@ private:
         // and the scene builder covers those with spheres.
         const float side_on = 1.0F - axis.z * axis.z;
         if (side_on < 1e-5F) return;
+        const Paint paint = paint_of(cylinder.color, cylinder.atom);
 
         const int first_row = std::max(
             band_.first, static_cast<int>(std::min(start_y, end_y) - radius));
@@ -240,22 +291,22 @@ private:
                 const float depth = start.z + z / scale;
                 if (depth > sample->depth) {
                     *sample = {depth, (dx - axis.x * position) / radius,
-                               -(dy - axis.y * position) / radius,
-                               cylinder.color};
+                               -(dy - axis.y * position) / radius, paint};
                 }
             }
         }
     }
 
     void draw(const Triangle& triangle) {
-        const std::array<Vec3, 3> corner = {
-            to_view(triangle.a), to_view(triangle.b), to_view(triangle.c)};
+        const std::array<Vec3, 3> corner = {view_.to_view(triangle.a),
+                                            view_.to_view(triangle.b),
+                                            view_.to_view(triangle.c)};
         std::array<float, 3> x{};
         std::array<float, 3> y{};
         for (int i = 0; i < 3; ++i) {
-            if (is_too_near(corner[i].z)) return;
-            x[i] = column_of(corner[i].x, scale_at(corner[i].z));
-            y[i] = row_of(corner[i].y, scale_at(corner[i].z));
+            if (view_.is_too_near(corner[i].z)) return;
+            x[i] = view_.column_of(corner[i].x, view_.scale_at(corner[i].z));
+            y[i] = view_.row_of(corner[i].y, view_.scale_at(corner[i].z));
         }
         const float area =
             (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
@@ -263,6 +314,7 @@ private:
         Vec3 normal =
             normalized(cross(corner[1] - corner[0], corner[2] - corner[0]));
         if (normal.z < 0.0F) normal = normal * -1.0F;  // both sides are visible
+        const Paint paint = paint_of(triangle.color, triangle.atom);
 
         const int first_row = std::max(
             band_.first, static_cast<int>(std::min({y[0], y[1], y[2]})));
@@ -290,34 +342,17 @@ private:
                 Sample& sample =
                     samples_[static_cast<std::size_t>(row) * width_ + column];
                 if (depth > sample.depth) {
-                    sample = {depth, normal.x, normal.y, triangle.color};
+                    sample = {depth, normal.x, normal.y, paint};
                 }
             }
         }
     }
 
-    [[nodiscard]] auto is_too_near(float z) const -> bool {
-        return is_perspective_ &&
-               eye_distance_ - z < near_clip_fraction * eye_distance_;
-    }
-    [[nodiscard]] auto scale_at(float z) const -> float {
-        if (!is_perspective_) return samples_per_angstrom_;
-        return samples_per_angstrom_ * eye_distance_ / (eye_distance_ - z);
-    }
-    [[nodiscard]] auto column_of(float view_x, float scale) const -> float {
-        return static_cast<float>(width_) * 0.5F + view_x * scale;
-    }
-    [[nodiscard]] auto row_of(float view_y, float scale) const -> float {
-        return static_cast<float>(height_) * 0.5F - view_y * scale;
-    }
-
-    std::vector<Sample>& samples_;
-    const Camera& camera_;
+    Projector view_;
     int width_;
     int height_;
-    float samples_per_angstrom_;
-    bool is_perspective_;
-    float eye_distance_ = 1.0F;
+    std::vector<Sample>& samples_;
+    const std::vector<std::uint8_t>* marks_ = nullptr;
     RowBand band_{};
 };
 
@@ -450,6 +485,101 @@ private:
 };
 
 /*===========================================================================
+ *  Halos: the rings drawn around marked atoms
+ *==========================================================================*/
+
+/** A mark bit and how far, in samples, its ring reaches. */
+struct MarkReach {
+    std::uint8_t bit;
+    int radius;
+};
+
+/**
+ * Flags the samples of one row within reach, along the row, of a sample
+ * marked with the bit.
+ *
+ * @param near Receives the bit for flagged samples and 0 for the rest.
+ * @return Whether the row holds any marked sample.
+ */
+auto flag_near_marks(const Sample* line, std::uint8_t* near, int width,
+                     MarkReach reach) -> bool {
+    const auto is_marked = [line, reach](int column) {
+        return (line[column].paint.mark & reach.bit) != 0;
+    };
+    int marked_before = -reach.radius - 1;  // nearest marked column leftward
+    for (int column = 0; column < width; ++column) {
+        if (is_marked(column)) marked_before = column;
+        near[column] = column - marked_before <= reach.radius ? reach.bit : 0;
+    }
+    if (marked_before < 0) return false;
+    int marked_after = width + reach.radius;  // nearest marked column rightward
+    for (int column = width - 1; column >= 0; --column) {
+        if (is_marked(column)) marked_after = column;
+        if (marked_after - column <= reach.radius) near[column] = reach.bit;
+    }
+    return true;
+}
+
+/** Finds the samples near marked atoms: where their ring is drawn. */
+class MarkHalo {
+public:
+    /**
+     * @param halo    Receives the mark bits whose ring covers each sample.
+     * @param scratch Buffer reused between calls for the row pass.
+     */
+    MarkHalo(GridSize size, std::vector<std::uint8_t>& halo,
+             std::vector<std::uint8_t>& scratch)
+        : size_(size), halo_(halo), scratch_(scratch) {
+        const auto count = static_cast<std::size_t>(size.width) * size.height;
+        halo_.assign(count, 0);
+        scratch_.resize(count);
+    }
+
+    /**
+     * Adds the bit to every sample within reach (a square window) of a
+     * sample whose atom is marked with it.
+     */
+    void spread(const std::vector<Sample>& samples, MarkReach reach) const {
+        if (reach.radius <= 0) return;
+        // Rows with no marks are skipped by the column pass, so a small
+        // selection costs little.
+        std::vector<char> has_marks(static_cast<std::size_t>(size_.height));
+        for_row_bands(size_.height, [&](RowBand band) {
+            for (int row = band.first; row < band.end; ++row) {
+                const bool is_marked = flag_near_marks(
+                    row_start(samples, size_, row),
+                    row_start(scratch_, size_, row), size_.width, reach);
+                has_marks[row] = is_marked ? 1 : 0;
+            }
+        });
+        for_row_bands(size_.height, [&](RowBand band) {
+            for (int row = band.first; row < band.end; ++row) {
+                gather_rows(row, reach.radius, has_marks);
+            }
+        });
+    }
+
+private:
+    /** ORs the flagged rows within @p radius of @p row into its halo. */
+    void gather_rows(int row, int radius,
+                     const std::vector<char>& has_marks) const {
+        std::uint8_t* halo = row_start(halo_, size_, row);
+        const int last = std::min(row + radius, size_.height - 1);
+        for (int other = std::max(row - radius, 0); other <= last; ++other) {
+            if (has_marks[other] == 0) continue;
+            const std::uint8_t* near = row_start(scratch_, size_, other);
+            for (int column = 0; column < size_.width; ++column) {
+                halo[column] |= near[column];
+            }
+        }
+    }
+
+    GridSize size_;
+    std::vector<std::uint8_t>& halo_;
+    std::vector<std::uint8_t>& scratch_;
+};
+
+/*===========================================================================
  *  Shading: nearest surface -> color
  *==========================================================================*/
 
@@ -510,11 +640,19 @@ struct SampleShader {
     DepthRange range;
     const std::vector<Sample>& samples;
     const std::vector<float>& depth;
-    const std::vector<float>* blurred;  ///< null when occlusion is off
-    const std::vector<float>* nearest;  ///< null when outlines are off
+    const std::vector<float>* blurred;      ///< null when occlusion is off
+    const std::vector<float>* nearest;      ///< null when outlines are off
+    const std::vector<std::uint8_t>* halo;  ///< null when nothing is marked
 
     [[nodiscard]] auto color(std::size_t i) const -> Color {
         const Sample& sample = samples[i];
+        // The ring around marked atoms covers whatever lies beside them.
+        const int ring =
+            halo == nullptr ? 0 : ((*halo)[i] & ~sample.paint.mark);
+        if ((ring & mark_hovered) != 0) return opaque(settings.hover_highlight);
+        if ((ring & mark_selected) != 0) {
+            return opaque(settings.selection_highlight);
+        }
         const bool is_behind_an_edge =
             nearest != nullptr &&
             (*nearest)[i] - depth[i] > settings.outline.depth_step;
@@ -536,12 +674,29 @@ struct SampleShader {
             return to_byte(lit + (static_cast<float>(behind) - lit) * fogged);
         };
         const Color background = settings.background;
-        return {channel(sample.color.red, background.red),
-                channel(sample.color.green, background.green),
-                channel(sample.color.blue, background.blue), 255};
+        const Paint paint = sample.paint;
+        const Color lit = {channel(paint.red, background.red),
+                           channel(paint.green, background.green),
+                           channel(paint.blue, background.blue), 255};
+        return paint.mark == 0 ? lit : tinted(lit, paint.mark);
     }
 
 private:
+    static auto opaque(const Highlight& highlight) -> Color {
+        return {highlight.color.red, highlight.color.green,
+                highlight.color.blue, 255};
+    }
+
+    /** Moves a marked surface's color toward its highlight colors. */
+    [[nodiscard]] auto tinted(Color lit, std::uint8_t mark) const -> Color {
+        const auto toward = [&lit](const Highlight& highlight) {
+            lit = mix(lit, opaque(highlight), highlight.strength);
+        };
+        if ((mark & mark_selected) != 0) toward(settings.selection_highlight);
+        if ((mark & mark_hovered) != 0) toward(settings.hover_highlight);
+        return lit;
+    }
+
     /** 0 in the open, up to 1 for a sample deep below its surroundings. */
     [[nodiscard]] auto buried_fraction(std::size_t i) const -> float {
         if (blurred == nullptr) return 0.0F;
@@ -623,6 +778,15 @@ auto fit_camera(const Scene& scene) -> Camera {
     return camera;
 }
 
+auto project(const Camera& camera, const Settings& settings, Vec3 point)
+    -> ImagePoint {
+    const Projector projector(camera, settings, 1);
+    const Vec3 in_view = projector.to_view(point);
+    const float scale = projector.scale_at(in_view.z);
+    return {projector.column_of(in_view.x, scale),
+            projector.row_of(in_view.y, scale), in_view.z};
+}
+
 auto Renderer::pick(const Scene& scene, const Camera& camera,
                     const Settings& settings, Pixel pixel) -> int {
     check_image_size(settings);
@@ -649,7 +813,7 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
     // Fog fades from the front of the scene to its back. The background sits
     // just behind the scene, far enough that the rearmost shapes still get
     // an outline against it.
-    const float middle = grid.to_view(scene.center).z;
+    const float middle = (camera.rotation * (scene.center - camera.center)).z;
     DepthRange range = {middle + scene.radius, middle - scene.radius, 0.0F};
     range.background = range.back - 2.0F * settings.outline.depth_step;
 
@@ -681,6 +845,20 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
     const bool has_outline = outline_width > 0;
     if (has_outline) filter.window_maximum(depth_, nearest_, outline_width);
 
+    const bool has_marks = !scene.atom_marks.empty();
+    if (has_marks) {
+        const MarkHalo halo(size, halo_, halo_scratch_);
+        const auto radius_of = [&settings](const Highlight& highlight) {
+            return static_cast<int>(
+                std::lround(highlight.halo_pixels *
+                            static_cast<float>(settings.supersample)));
+        };
+        halo.spread(samples_,
+                    {mark_selected, radius_of(settings.selection_highlight)});
+        halo.spread(samples_,
+                    {mark_hovered, radius_of(settings.hover_highlight)});
+    }
+
     const Light light(settings.lighting);
     const SampleShader shader = {settings,
                                  light,
@@ -688,7 +866,8 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
                                  samples_,
                                  depth_,
                                  has_occlusion ? &blurred_ : nullptr,
-                                 has_outline ? &nearest_ : nullptr};
+                                 has_outline ? &nearest_ : nullptr,
+                                 has_marks ? &halo_ : nullptr};
     shaded_.resize(sample_count);
     for_row_bands(size.height, [&](RowBand band) {
         const std::size_t end = static_cast<std::size_t>(band.end) * size.width;

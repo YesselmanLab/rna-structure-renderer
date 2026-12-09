@@ -15,6 +15,7 @@
 
 namespace py = pybind11;
 using rna_render::Viewer;
+using Text = const std::string&;
 
 namespace {
 
@@ -52,8 +53,54 @@ PYBIND11_MODULE(_core, module) {
     py::class_<Viewer>(module, "Viewer")
         .def(py::init<>())
         .def("load_structure",
-             [](Viewer& viewer, const std::string& text) {
-                 viewer.load_structure(text);
+             [](Viewer& viewer, Text text, Text name) {
+                 viewer.load_structure(text, name);
+             })
+        .def("add_structure",
+             [](Viewer& viewer, Text text, Text name) {
+                 return viewer.add_structure(text, name);
+             })
+        .def("summary_json", &Viewer::summary_json)
+        .def("object_placement",
+             [](const Viewer& viewer, Text name) {
+                 return viewer.object_placement(name);
+             })
+        .def("set_object_placement",
+             [](Viewer& viewer, Text name,
+                const rna_render::PlacementNumbers& placement) {
+                 viewer.set_object_placement(name, placement);
+             })
+        .def(
+            "shift_object",
+            [](Viewer& viewer, Text name, float right, float up, float toward) {
+                viewer.shift_object(name, {right, up, toward});
+            })
+        .def("turn_object",
+             [](Viewer& viewer, Text name, float x, float y, float z) {
+                 viewer.turn_object(name, {x, y, z});
+             })
+        .def("resize", &Viewer::resize)
+        .def("disable",
+             [](Viewer& viewer, Text atoms) { viewer.disable(atoms); })
+        .def("enable", [](Viewer& viewer, Text atoms) { viewer.enable(atoms); })
+        .def("color", [](Viewer& viewer, Text color,
+                         Text atoms) { viewer.color(color, atoms); })
+        .def("remove",
+             [](Viewer& viewer, Text atoms) { return viewer.remove(atoms); })
+        .def("delete_named",
+             [](Viewer& viewer, Text name) { viewer.delete_named(name); })
+        .def("set_shapes", [](Viewer& viewer, Text group,
+                              Text json) { viewer.set_shapes(group, json); })
+        .def("pick_json", &Viewer::pick_json)
+        .def("atom_json", &Viewer::atom_json)
+        .def("hover", &Viewer::hover)
+        .def("hover_atoms",
+             [](Viewer& viewer, Text atoms) { viewer.hover_atoms(atoms); })
+        .def("clear_hover", &Viewer::clear_hover)
+        .def("project",
+             [](Viewer& viewer, float x, float y, float z) {
+                 const rna_render::ImagePoint point = viewer.project({x, y, z});
+                 return py::make_tuple(point.column, point.row, point.depth);
              })
         .def("set_settings_json",
              [](Viewer& viewer, const std::string& json) {
@@ -84,10 +131,8 @@ PYBIND11_MODULE(_core, module) {
         .def("atom_label", &Viewer::atom_label)
         .def("pick", &Viewer::pick)
         .def("click", &Viewer::click)
-        .def("add_frames",
-             [](Viewer& viewer, const std::string& text) {
-                 viewer.add_frames(text);
-             })
+        .def("add_frames", [](Viewer& viewer, Text text,
+                              Text object) { viewer.add_frames(text, object); })
         .def("frame_count", &Viewer::frame_count)
         .def("frame", &Viewer::frame)
         .def("set_frame", &Viewer::set_frame)

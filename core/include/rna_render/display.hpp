@@ -38,8 +38,12 @@ struct Display {
     /** Sizes and options; only `select` and the color fields are unused. */
     std::vector<Style> styles;
     std::vector<AtomLook> atoms;
+    /** Atoms not drawn although they have a look; empty = none. */
+    AtomMask hidden;
     /** Atoms marked with the selection highlight; empty = none. */
     AtomMask highlighted;
+    /** Atoms marked as under the pointer; empty = none. */
+    AtomMask hovered;
 };
 
 /**
@@ -54,6 +58,15 @@ struct Display {
                                        const Settings& settings,
                                        const NamedSelections& named = {})
     -> Display;
+
+/**
+ * Gives atoms added after @p first_new_atom the looks the style rules of
+ * @p settings give them, leaving the atoms before it as they are.
+ *
+ * @throws std::invalid_argument if a rule's `select` cannot be read.
+ */
+void extend_display(Display& display, const Structure& structure,
+                    const Settings& settings, const NamedSelections& named);
 
 /** Draws the atoms of @p mask in @p representation, keeping other looks. */
 void show(Display& display, const AtomMask& mask,

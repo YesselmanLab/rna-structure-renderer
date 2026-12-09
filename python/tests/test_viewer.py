@@ -106,6 +106,72 @@ def test_click_selects_a_residue() -> None:
     assert viewer.pick(0, 0) is None
 
 
+def test_structures_are_objects_that_add_hide_and_move() -> None:
+    viewer = Viewer(JUNCTION, settings={**SMALL, "projection": "orthographic"})
+    assert viewer.add(JUNCTION) == "two-way-junction_2"
+    assert viewer.add(JUNCTION.read_text(), name="copy of it") == "copy_of_it"
+    names = [item["name"] for item in viewer.summary["objects"]]
+    assert names == ["two-way-junction", "two-way-junction_2", "copy_of_it"]
+    assert len(viewer.atoms("copy_of_it")) == 539, "a name selects its object"
+    row = viewer.summary["objects"][2]["chains"][0]
+    assert row["sequence"] == "GGGAAAUCCGGACACCC"
+    assert len(viewer.atoms(row["select"])) == row["atoms"]
+
+    stacked = viewer.render()
+    viewer.disable("copy_of_it")
+    assert viewer.summary["objects"][2]["hidden_atoms"] == 539
+    viewer.enable()
+    assert (viewer.render() == stacked).all(), "shown again as it looked"
+
+    viewer.shift_object("copy_of_it", right=20.0)
+    viewer.turn_object("copy_of_it", z=90.0)
+    placement = viewer.object_placement("copy_of_it")
+    assert placement.shape == (3, 4)
+    assert np.allclose(placement[:, :3] @ placement[:, :3].T, np.eye(3), atol=1e-5)
+    assert (viewer.render() != stacked).any(), "a moved object is drawn elsewhere"
+    viewer.set_object_placement("copy_of_it", np.eye(3, 4))
+    assert (viewer.render() == stacked).all(), "and can be put back"
+    with pytest.raises(ValueError, match="no object 'nobody'"):
+        viewer.shift_object("nobody", right=1.0)
+
+    viewer.delete("copy_of_it")
+    assert viewer.remove("two-way-junction_2") == 539
+    assert [item["name"] for item in viewer.summary["objects"]] == ["two-way-junction"]
+
+
+def test_pointer_information_and_shapes() -> None:
+    settings = {**SMALL, "outline": {"width_pixels": 0}, "projection": "orthographic"}
+    viewer = Viewer(JUNCTION, settings={**settings, "pick_level": "object"})
+    viewer.run("as spheres")
+    plain = viewer.render()
+    info = viewer.pick_info(60, 45)
+    assert info["kind"] == "atom" and info["object"] == "two-way-junction"
+    assert info == viewer.atom_info(info["atom"])
+    column, row, _ = viewer.project(info["position"])
+    assert abs(column - 60.5) < 3 and abs(row - 45.5) < 3
+
+    assert viewer.hover(60, 45) and not viewer.hover(60, 45)
+    assert (viewer.render() != plain).any(), "the hover mark is drawn"
+    viewer.clear_hover()
+    assert (viewer.render() == plain).all()
+    viewer.click(60, 45)
+    assert len(viewer.atoms("sele")) == 539, "pick level object"
+
+    x, y, z = info["position"]
+    ball = {"center": [x, y, z + 100], "radius": 8, "color": "#00ff00", "tag": 4}
+    viewer.set_shapes("markers", {"spheres": [ball]})
+    assert viewer.pick_info(60, 45) == {"kind": "shape", "group": "markers", "tag": 4}
+    red, green, blue = viewer.render()[45, 60, :3].astype(int)
+    assert green > red + 100 and green > blue + 100, "the ball is drawn in its color"
+    with pytest.raises(ValueError, match="cubes.*valid here"):
+        viewer.set_shapes("markers", {"cubes": []})
+    viewer.set_shapes("markers", {})
+    assert viewer.pick_info(60, 45)["kind"] == "atom"
+
+    viewer.resize(64, 48)
+    assert viewer.render().shape == (48, 64, 4)
+
+
 def test_movie_frames_and_files(tmp_path: Path) -> None:
     viewer = Viewer(JUNCTION, settings=SMALL)
     viewer.add_frames(JUNCTION)
