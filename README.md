@@ -15,6 +15,11 @@ settings give the same pixels in a browser, a notebook and a batch job on a clus
 Reading the ribosome's mmCIF file and finding its bonds takes 0.2 s. Measure your own with
 `rna-structure-renderer FILE --benchmark 50`.
 
+To use it in another project, start with [AGENTS.md](AGENTS.md), then
+[docs/using-in-another-project.md](docs/using-in-another-project.md) (copy-paste set-up and
+recipes for web pages, Python, C++ and the command line) and [docs/reference.md](docs/reference.md)
+(every method, command, selection word, setting and JSON shape).
+
 ## Use
 
 Command line:
