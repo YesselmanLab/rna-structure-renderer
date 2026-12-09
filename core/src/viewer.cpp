@@ -422,6 +422,41 @@ void Viewer::color(std::string_view color, std::string_view expression) {
     is_scene_stale_ = true;
 }
 
+void Viewer::color_residues(std::string_view expression,
+                            const std::vector<std::string>& colors) {
+    const AtomMask selected = mask_of(expression);
+    // The atoms of the residues that take each distinct color.
+    std::map<std::string, AtomMask, std::less<>> atoms_of_color;
+    std::size_t residue_count = 0;
+    for (const Residue& residue : structure_.residues) {
+        const auto first = selected.begin() + residue.first_atom;
+        const bool is_selected =
+            std::any_of(first, first + residue.atom_count,
+                        [](char flag) { return flag != 0; });
+        if (!is_selected) continue;
+        const std::size_t position = residue_count++;
+        if (position >= colors.size() || colors[position].empty()) continue;
+        AtomMask& mask = atoms_of_color[colors[position]];
+        mask.resize(selected.size(), 0);
+        std::fill_n(mask.begin() + residue.first_atom, residue.atom_count, 1);
+    }
+    if (residue_count != colors.size()) {
+        throw std::invalid_argument(
+            "color_residues: " + std::to_string(colors.size()) +
+            " colors for " + std::to_string(residue_count) + " residues");
+    }
+    Display recolored = display_;  // so one bad color changes nothing
+    for (const auto& [color, mask] : atoms_of_color) {
+        const std::optional<ColorScheme> scheme = scheme_named(color);
+        const Color uniform = scheme.has_value() ? Color{} : parse_color(color);
+        recolor(recolored, mask, scheme.value_or(ColorScheme::uniform),
+                uniform);
+    }
+    save_undo_point();
+    display_ = std::move(recolored);
+    is_scene_stale_ = true;
+}
+
 auto Viewer::remove(std::string_view expression) -> int {
     const AtomMask is_removed = mask_of(expression);
     const int count = count_selected(is_removed);

@@ -117,6 +117,12 @@ A style rule:
 | `tube_radius`, `tube_smoothness` | 0.7, 6 | cartoon backbone |
 | `base_style`, `base_radius` | `"slab"`, 0.3 | cartoon bases: `slab`, `ladder`, `none` |
 | `nucleic_trace_atom` | `"P"` | the atom the backbone tube follows |
+| `ribbon_width` | 2.8 | Å; protein cartoon: width of helices and strands (strands end in an arrow, loops are a thin tube); 0 draws a plain tube |
+| `transparency` | 0 | 0 solid to 1 invisible; `set transparency, 0.6, ghost` makes one object see-through |
+
+Helices and strands are found from the shape of the alpha-carbon trace, so they need no HELIX or
+SHEET records and work on backbone-only models. Of several see-through things in front of each
+other only the nearest is drawn; they get no outline, and a click still picks them.
 
 A flat figure style: `{"lighting": {"ambient": 1, "diffuse": 0, "specular": 0}, "fog": 0,
 "ambient_occlusion": {"strength": 0}, "outline": {"width_pixels": 2}}`.
@@ -133,7 +139,7 @@ that names the setting; the viewer keeps what it had.
 | width x height x supersample² | at most 8192 x 8192 |
 | `field_of_view_degrees` | 1 to 120 |
 | `fog`, highlight `strength` | 0 to 1 |
-| outline and halo widths | 0 to 64 pixels |
+| outline and halo widths | 0 to 16 pixels |
 | sizes of a style (`stick_radius`, `ball_scale` ...) | 0 to 100 |
 | `tube_smoothness` | 1 to 32 |
 | coordinates, in files and in shapes | within 1e6 of the origin |
@@ -181,13 +187,17 @@ rows (`["MG", "ADE"]`); each `select` selects exactly that row.
 `atom` and `residue_index` count from 0; the label is `object/chain/resn` + backtick + `resi/name`.
 
 **Shapes** (`setShapes` / `set_shapes`): points are `[x, y, z]` in Å; every entry takes a `color`
-and an optional integer `tag` (which makes it pickable).
+and an optional integer `tag` (which makes it pickable). A color with alpha, `"#rrggbbaa"`, makes
+a shape see-through. A ring is a torus about `axis`; `degrees` below 360 with `from` (a direction
+from the center) makes it an arc.
 
 ```json
 {"spheres": [{"center": [0, 0, 0], "radius": 1.2, "color": "#f5a623", "tag": 7}],
  "cylinders": [{"start": [0, 0, 0], "end": [8, 0, 0], "radius": 0.3, "color": "red"}],
  "cones": [{"base": [8, 0, 0], "tip": [10, 0, 0], "radius": 0.7, "color": "red"}],
- "triangles": [{"a": [0, 0, 0], "b": [1, 0, 0], "c": [0, 1, 0], "color": "blue"}]}
+ "triangles": [{"a": [0, 0, 0], "b": [1, 0, 0], "c": [0, 1, 0], "color": "blue"}],
+ "rings": [{"center": [0, 0, 0], "axis": [0, 0, 1], "radius": 12, "thickness": 0.3,
+            "color": "#ff880080", "degrees": 90, "from": [1, 0, 0]}]}
 ```
 
 **Placement**: 12 numbers, three rows of `[rotation | shift]`:
@@ -204,7 +214,7 @@ image pixels; `[]` in the overlay layout.
 
 | function | |
 |---|---|
-| `await createViewer(canvas = null, options)` | a `CanvasViewer`; options `{autoResize = false, maxPixelRatio = 2, tooltip = true}`; `null` canvas renders off-screen |
+| `await createViewer(canvas = null, options)` | a `CanvasViewer`; options `{autoResize = false, maxPixelRatio = 2, tooltip = true, controls = true}` (`controls: false` attaches no mouse or keys, for an application with its own); `null` canvas renders off-screen |
 | `await defaultSettings()` | every setting with its default |
 | `rcsbUrl(pdbId)` · `objectNameOf(fileName)` | the RCSB mmCIF URL; `"models/1y26.cif"` gives `"1y26"` |
 | `createPanel(viewer, container)` from `./panel.js` | the object list; returns `{refresh, remove}`; CSS variable `--rsr-accent` sets its color |
@@ -243,6 +253,7 @@ is a block 400 px high unless styled.
 | `selectBox(left, top, right, bottom)` | add what is drawn in the rectangle to `sele`; returns its size |
 | `setVisible(selection, isVisible)` | hide or show without changing the look |
 | `color(color, selection = "all")` | a color or a scheme |
+| `colorResidues(colors, selection = "all")` | one color per residue of the selection, in order; `""` skips one; one step, one redraw |
 | `remove(selection)` | delete atoms; returns how many |
 | `setResidueValues(values)` | numbers for the `value` scheme |
 | `setShapes(group, shapes)` | replace a group of extra shapes; `{}` removes it |
@@ -262,6 +273,8 @@ is a block 400 px high unless styled.
 | `click(column, row)` | act as a click; returns the atom's label or `""` |
 | `hoverAtoms(selection)` · `clearHover()` | mark atoms as hovered |
 | `project([x, y, z])` | `{column, row, depth, x, y}`; `x`, `y` are CSS pixels |
+| `unproject(column, row, depth)` | `[x, y, z]`: the scene point at an image point; take `depth` from `project()` of what is dragged |
+| `drawMoving()` · `settle()` | for your own drag handlers: a fast frame now and a full one shortly after; a full frame now |
 | `mouseMode` | `"view"` or `"move"` (drags move the object under the pointer) |
 
 | view and frames | |
@@ -320,7 +333,8 @@ Events, `viewer.on(type, handler)` returns a function that stops it:
 | `pick(column, row)` · `pick_info(column, row)` | atom index or `None`; pick info |
 | `atom_label(atom)` · `atom_info(atom)` | |
 | `click(column, row)` · `hover(column, row)` · `hover_atoms(expression)` · `clear_hover()` | |
-| `project(point)` | `(column, row, depth)` |
+| `project(point)` · `unproject(column, row, depth)` | `(column, row, depth)` · `(x, y, z)` |
+| `color_residues(colors, expression="all")` | one color per residue, `""` skips one |
 
 | view, frames, output | |
 |---|---|

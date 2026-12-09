@@ -86,6 +86,11 @@ PYBIND11_MODULE(_core, module) {
         .def("enable", [](Viewer& viewer, Text atoms) { viewer.enable(atoms); })
         .def("color", [](Viewer& viewer, Text color,
                          Text atoms) { viewer.color(color, atoms); })
+        .def("color_residues",
+             [](Viewer& viewer, Text atoms,
+                const std::vector<std::string>& colors) {
+                 viewer.color_residues(atoms, colors);
+             })
         .def("remove",
              [](Viewer& viewer, Text atoms) { return viewer.remove(atoms); })
         .def("delete_named",
@@ -110,6 +115,12 @@ PYBIND11_MODULE(_core, module) {
              [](Viewer& viewer, float x, float y, float z) {
                  const rna_render::ImagePoint point = viewer.project({x, y, z});
                  return py::make_tuple(point.column, point.row, point.depth);
+             })
+        .def("unproject",
+             [](Viewer& viewer, float column, float row, float depth) {
+                 const rna_render::Vec3 point =
+                     viewer.unproject({column, row, depth});
+                 return py::make_tuple(point.x, point.y, point.z);
              })
         .def("set_settings_json",
              [](Viewer& viewer, const std::string& json) {

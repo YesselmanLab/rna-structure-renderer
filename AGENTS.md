@@ -90,8 +90,14 @@ NGL, Mol*) or write WebGL for this.
 - A viewer holds about 170 MB while it draws at the default size. The browser frees it after 3
   idle seconds; elsewhere call `release_buffers()` on viewers that are kept but not drawn.
 - Loading by PDB ID needs the network and exists only in Python and JavaScript.
-- Not built: surfaces, text labels in the image, base-pair or hydrogen-bond annotation, protein
-  ribbons, writing a structure back to a file, mutating or building residues.
+- An application with its own mouse handling: `createViewer(canvas, {controls: false})`, move
+  things with `rotate`/`pan`/`zoom`/`setObjectPlacement`, turn a pointer position into a scene
+  point with `unproject`, call `drawMoving()` during a drag and `settle()` at its end. Gizmos and
+  markers go in with `setShapes` (spheres, cylinders, cones, rings); ghosts are
+  `set transparency, 0.6, NAME` or a shape color with alpha.
+- Recoloring many residues: `colorResidues(colors, selection)`, not one `color` command each.
+- Not built: surfaces, text labels in the image, base-pair or hydrogen-bond annotation, writing a
+  structure back to a file, mutating or building residues.
 
 ## Changing this repository
 
@@ -145,4 +151,6 @@ Rules:
 - For a memory or crash bug, build with `-fsanitize=address,undefined` and run `ctest`. For a long
   hunt, `RNA_RENDER_STRESS_STEPS=14000 build/core/tests/stress_test core/tests/data` makes 84,000
   random calls; `RNA_RENDER_STRESS_TRACE=1` prints each call, so the last line before a crash is
-  the cause.
+  the cause. For the browser, `node js/browser-stress.mjs SEED STEPS` drives the demo page
+  in headless Chrome with random mouse, key and API input (serve the repository root on port
+  8795 first); it deletes its Chrome profile when it ends.

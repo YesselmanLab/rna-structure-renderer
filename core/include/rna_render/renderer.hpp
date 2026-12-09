@@ -63,6 +63,14 @@ struct ImagePoint {
 [[nodiscard]] auto project(const Camera& camera, const Settings& settings,
                            Vec3 point) -> ImagePoint;
 
+/**
+ * The reverse of project(): the scene point drawn at @p point. Take the
+ * depth from project() of something that should stay under the pointer,
+ * such as the object being dragged.
+ */
+[[nodiscard]] auto unproject(const Camera& camera, const Settings& settings,
+                             ImagePoint point) -> Vec3;
+
 /** Renders scenes, reusing its buffers from one frame to the next. */
 class Renderer {
 public:
@@ -114,6 +122,7 @@ public:
 
 private:
     std::vector<Sample> samples_;
+    std::vector<Sample> ghosts_;  // the nearest translucent surface per sample
     std::vector<float> depth_;    // sample depths with the background filled in
     std::vector<float> blurred_;  // depth_, averaged over the occlusion radius
     std::vector<float> nearest_;  // depth_, max over the outline width

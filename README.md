@@ -247,5 +247,5 @@ python -m pytest                             # Python layer
   large for that, moving frames lose antialiasing or size until movement stops.
 - Loading by PDB ID is done by Python and JavaScript (the C++ core and the command line have no
   networking); bonds between frames are those of the first frame.
-- No surfaces, labels, hydrogen-bond or base-pair annotations, or protein ribbons (protein
-  cartoons are a tube) yet.
+- No surfaces, labels, or hydrogen-bond or base-pair annotations yet. Protein helices and
+  strands are found from the backbone's shape, not read from the file's records.

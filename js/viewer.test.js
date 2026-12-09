@@ -217,6 +217,31 @@ test("bad input is an Error with a message, never a crash", async () => {
   viewer.delete();
 });
 
+test("what an application with its own mouse needs", async () => {
+  const viewer = await createViewer(null, { controls: false });
+  viewer.loadStructure(junction, "piece");
+  viewer.setSettings({ width: 200, height: 150 });
+  const at = viewer.project([3, -2, 5]);
+  const back = viewer.unproject(at.column, at.row, at.depth);
+  [3, -2, 5].forEach((value, i) => assert.ok(Math.abs(back[i] - value) < 1e-3, "unproject reverses project"));
+
+  const residues = viewer.summary().objects[0].chains.reduce((sum, chain) => sum + chain.residues, 0);
+  viewer.colorResidues(Array.from({ length: residues }, (_, i) => (i % 2 ? "#ff0000" : "")), "piece");
+  assert.throws(() => viewer.colorResidues(["red"], "piece"), /1 colors for/);
+  assert.ok(viewer.undo(), "many colors are one undo step");
+
+  viewer.run("set transparency, 0.6, piece");
+  viewer.setShapes("gizmo", {
+    rings: [{ center: [0, 0, 0], axis: [0, 0, 1], radius: 12, thickness: 0.3, color: "#ff8800", tag: 9 }],
+    spheres: [{ center: [0, 0, 0], radius: 4, color: "#00aaff80" }],
+  });
+  const ring = viewer.project([12, 0, 0]);
+  assert.equal(viewer.pickAt(Math.round(ring.column), Math.round(ring.row)).tag, 9, "a ring is clicked like any shape");
+  assert.equal(viewer.render().rgba.length, 200 * 150 * 4);
+  viewer.settle(); // without a canvas there is nothing to draw, and no error
+  viewer.delete();
+});
+
 test("frame time", async () => {
   const viewer = await createViewer();
   viewer.loadStructure(junction);

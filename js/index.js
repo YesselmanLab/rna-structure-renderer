@@ -114,8 +114,12 @@ export class CanvasViewer {
    *   by its width and height attributes.
    * @param {number} [options.maxPixelRatio=2] Cap on that pixel density.
    * @param {boolean} [options.tooltip=true] Name the atom under the pointer.
+   * @param {boolean} [options.controls=true] Attach the mouse and keys. An
+   *   application with its own passes false, calls rotate(), pan(), zoom()
+   *   or moveObject() from its handlers, then drawMoving() while something
+   *   moves and settle() when it stops.
    */
-  constructor(module, canvas, { autoResize = false, maxPixelRatio = 2, tooltip = true } = {}) {
+  constructor(module, canvas, { autoResize = false, maxPixelRatio = 2, tooltip = true, controls = true } = {}) {
     this.module = module;
     this.core = this.callCore(() => new module.Viewer());
     this.canvas = canvas;
@@ -134,7 +138,7 @@ export class CanvasViewer {
     this.readSize();
     if (canvas === null) return;
     this.context = canvas.getContext("2d");
-    this.controls = attachControls(this, canvas, { tooltip });
+    if (controls) this.controls = attachControls(this, canvas, { tooltip });
     if (autoResize) this.followCanvasSize(maxPixelRatio);
   }
 
@@ -287,6 +291,19 @@ export class CanvasViewer {
    */
   color(color, selection = "all") {
     this.callCore(() => this.core.color(color, selection));
+    this.changed();
+  }
+
+  /**
+   * Colors many residues in one step and one redraw.
+   *
+   * @param {string[]} colors One color per residue of the selection, in the
+   *   order of the structure; "" leaves a residue as it is.
+   * @param {string} [selection="all"] The residues, such as an object's name.
+   * @throws {Error} If the count differs or a color is bad.
+   */
+  colorResidues(colors, selection = "all") {
+    this.callCore(() => this.core.colorResidues(selection, colors));
     this.changed();
   }
 
@@ -484,6 +501,19 @@ export class CanvasViewer {
     return { column, row, depth, x: column * cssPerPixel, y: row * cssPerPixel };
   }
 
+  /**
+   * The reverse of project(): turns a point of the image back into a point
+   * of the scene, for dragging things from application code.
+   *
+   * @param {number} column Image pixels from the left; see pixelUnder().
+   * @param {number} row Image pixels from the top.
+   * @param {number} depth From project() of what should stay under the pointer.
+   * @returns {number[]} [x, y, z] in the scene.
+   */
+  unproject(column, row, depth) {
+    return this.callCore(() => this.core.unproject(column, row, depth));
+  }
+
   /*---------------------------------------------------------------------
    *  Movie frames
    *--------------------------------------------------------------------*/
@@ -501,7 +531,8 @@ export class CanvasViewer {
   /** Shows a frame (wrapping around), keeping the view and the display. */
   setFrame(frame) {
     const count = this.frameCount;
-    this.core.setFrame(((frame % count) + count) % count);
+    if (count < 1) return; // nothing is loaded
+    this.callCore(() => this.core.setFrame(((Math.trunc(frame) % count) + count) % count));
     this.draw(this.playTimer === null ? "full" : "fast");
     this.emit("frame", this.frame);
   }
@@ -670,6 +701,12 @@ export class CanvasViewer {
     this.draw("fast");
     clearTimeout(this.fullQualityTimer);
     this.fullQualityTimer = setTimeout(() => this.draw(), FULL_QUALITY_DELAY_MS);
+  }
+
+  /** Draws at full quality now: what to call when a movement has stopped. */
+  settle() {
+    clearTimeout(this.fullQualityTimer);
+    this.draw("full");
   }
 
   /** Draws on the canvas at once; draw() is the one to call. */

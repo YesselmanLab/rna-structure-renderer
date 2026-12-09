@@ -173,7 +173,9 @@ export function attachControls(viewer, canvas, { tooltip }) {
   });
   listen("wheel", (event) => {
     event.preventDefault();
-    viewer.zoom(Math.exp(-event.deltaY * ZOOM_PER_WHEEL_PIXEL));
+    // One event zooms tenfold at most, however far a device says it scrolled.
+    const factor = Math.exp(-event.deltaY * ZOOM_PER_WHEEL_PIXEL);
+    viewer.zoom(Math.min(Math.max(factor, 0.1), 10));
   }, { passive: false });
   listen("dblclick", () => viewer.resetView());
   listen("contextmenu", (event) => event.preventDefault());

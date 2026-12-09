@@ -239,3 +239,32 @@ def test_bad_input_is_a_value_error_never_a_crash() -> None:
     assert viewer.remove("all") > 0
     viewer.release_buffers()
     assert viewer.render().shape == (60, 80, 4), "an empty viewer still draws"
+
+
+def test_translucent_ribbons_rings_and_many_colors() -> None:
+    protein = JUNCTION.with_name("ubiquitin-backbone.pdb")
+    viewer = Viewer(protein, settings={"width": 200, "height": 150}, name="protein")
+    point = (3.0, -2.0, 5.0)
+    assert np.allclose(viewer.unproject(*viewer.project(point)), point, atol=1e-3)
+
+    solid = viewer.render().copy()
+    viewer.run("set transparency, 0.7")
+    assert not np.array_equal(viewer.render(), solid), "a see-through ribbon is paler"
+    viewer.run("set transparency, 0; set ribbon_width, 0")
+    assert not np.array_equal(viewer.render(), solid), "width 0 is the plain tube"
+    viewer.run("set ribbon_width, 2.8")
+    assert np.array_equal(viewer.render(), solid)
+
+    viewer.color_residues(["red"] * len(viewer.residues))
+    with pytest.raises(ValueError, match="2 colors for 76 residues"):
+        viewer.color_residues(["red", "blue"])
+    ring = {
+        "center": [0, 0, 0],
+        "axis": [0, 0, 1],
+        "radius": 9,
+        "thickness": 0.3,
+        "tag": 4,
+    }
+    viewer.set_shapes("gizmo", {"rings": [ring | {"degrees": 90, "from": [1, 0, 0]}]})
+    with pytest.raises(ValueError):
+        viewer.set_shapes("gizmo", {"rings": [ring | {"axis": [0, 0, 0]}]})

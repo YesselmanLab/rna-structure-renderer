@@ -43,6 +43,8 @@ void visit_fields(Visitor& visitor, Style& style) {
     visitor.field("base_style", style.base_style);
     visitor.field("base_radius", style.base_radius);
     visitor.field("nucleic_trace_atom", style.nucleic_trace_atom);
+    visitor.field("ribbon_width", style.ribbon_width);
+    visitor.field("transparency", style.transparency);
 }
 
 template <class Visitor>
@@ -552,6 +554,8 @@ void check_style(const Style& style) {
         {"tube_smoothness", static_cast<float>(style.tube_smoothness), 1.0F,
          32.0F},
         {"base_radius", style.base_radius, 0.0F, max_length},
+        {"ribbon_width", style.ribbon_width, 0.0F, max_length},
+        {"transparency", style.transparency, 0.0F, 1.0F},
     });
 }
 
@@ -559,7 +563,8 @@ void check_style(const Style& style) {
 
 void check_settings(const Settings& settings) {
     constexpr float max_image_side = 16384.0F;
-    constexpr float max_ring_pixels = 64.0F;
+    // The cost of a ring grows with its width: 16 pixels is already a poster.
+    constexpr float max_ring_pixels = 16.0F;
     constexpr float any = 1e9F;
     const Lighting& light = settings.lighting;
     check_limits({

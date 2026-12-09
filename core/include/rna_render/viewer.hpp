@@ -258,6 +258,17 @@ public:
     void color(std::string_view color, std::string_view expression);
 
     /**
+     * Colors many residues in one step: the residues that hold a selected
+     * atom, in the order of the structure, each with its own color.
+     *
+     * @param colors One entry per such residue, as for color(); an empty
+     *               entry leaves its residue as it is.
+     * @throws std::invalid_argument if the count differs or a color is bad.
+     */
+    void color_residues(std::string_view expression,
+                        const std::vector<std::string>& colors);
+
+    /**
      * Deletes the selected atoms from the structure, in every frame.
      *
      * @return The number of atoms deleted.
@@ -418,6 +429,14 @@ public:
 
     /** Returns where a scene point is drawn, for labels over the image. */
     [[nodiscard]] auto project(Vec3 point) -> ImagePoint;
+
+    /**
+     * Returns the scene point drawn at an image point: the reverse of
+     * project(), for turning a drag on the image into a move in the scene.
+     *
+     * @throws std::invalid_argument if a number is not finite.
+     */
+    [[nodiscard]] auto unproject(ImagePoint point) -> Vec3;
 
     /** Renders the current view; the image is valid until the next call. */
     auto render(RenderQuality quality = RenderQuality::full) -> const Image&;

@@ -77,11 +77,12 @@ const std::vector<std::string> colors = {
     "no_such_color", "#12",     ""};
 
 const std::vector<std::string> options = {
-    "stick_radius, 0.4",       "sphere_scale, 0",        "sphere_scale, -1",
-    "tube_radius, 2",          "tube_smoothness, 1",     "tube_smoothness, 0",
-    "tube_smoothness, 40",     "base_style, ladder",     "base_style, none",
-    "nucleic_trace_atom, C4'", "nucleic_trace_atom, XX", "stick_radius, abc",
-    "ball_scale, 1e9"};
+    "stick_radius, 0.4",      "sphere_scale, 0",    "sphere_scale, -1",
+    "tube_radius, 2",         "tube_smoothness, 1", "tube_smoothness, 0",
+    "tube_smoothness, 40",    "transparency, 0.5",  "transparency, 1",
+    "transparency, 7",        "ribbon_width, 0",    "ribbon_width, 100",
+    "base_style, ladder",     "base_style, none",   "nucleic_trace_atom, C4'",
+    "nucleic_trace_atom, XX", "stick_radius, abc",  "ball_scale, 1e9"};
 
 const std::vector<std::string> settings_commands = {
     "set layout, grid",
@@ -181,6 +182,10 @@ auto random_shapes(Dice& dice) -> std::string {
         R"({"cylinders": [{"start": [0, 0, 0], "end": [0, 0, 0], "radius": 1}]})",
         R"({"cones": [{"base": [1, 1, 1], "tip": [1, 1, 1], "radius": 2, "tag": -5}]})",
         R"({"triangles": [{"a": [0, 0, 0], "b": [0, 0, 0], "c": [0, 0, 0]}]})",
+        R"({"rings": [{"center": [0, 0, 0], "axis": [0, 1, 0], "radius": 9, "thickness": 0.3, "color": "#ff000080"}]})",
+        R"({"rings": [{"center": [0, 0, 0], "axis": [1, 0, 0], "radius": 0, "thickness": 0, "degrees": 1, "from": [1, 0, 0]}]})",
+        R"({"rings": [{"center": [0, 0, 0], "axis": [0, 0, 0], "radius": 1, "thickness": 1}]})",
+        R"({"spheres": [{"center": [0, 0, 0], "radius": 6, "color": "#00ff0000"}]})",
         R"({"spheres": [{"center": [1e30, 0, 0], "radius": 1e30}]})",
         R"({"spheres": [{"center": [0, 0, 0], "radius": 0}]})",
         R"({"spheres": [{"center": [0, 0, 0], "radius": -2}]})",
@@ -382,6 +387,9 @@ void stress_viewer(unsigned seed, int step_count,
     run.viewer.set_settings_json(R"({"width": 64, "height": 48})");
     run.viewer.load_structure(run.junction, "junction");
     (void)run.viewer.add_structure(run.hairpin, "hairpin");
+    (void)run.viewer.add_structure(
+        testing::read_fixture(fixture_dir + "/ubiquitin-backbone.pdb"),
+        "protein");
     for (int step = 0; step < step_count; ++step) {
         std::string context =
             "seed " + std::to_string(seed) + " step " + std::to_string(step);
@@ -563,6 +571,10 @@ void run_tests(const std::string& fixture_dir) {
         testing::read_fixture(fixture_dir + "/small-hairpin-two-models.cif");
     fuzz("a damaged PDB file", junction.substr(0, 4000), use_structure);
     fuzz("a damaged mmCIF file", hairpin.substr(0, 6000), use_structure);
+    fuzz("a damaged protein file",
+         testing::read_fixture(fixture_dir + "/ubiquitin-backbone.pdb")
+             .substr(0, 8000),
+         use_structure);
     fuzz("damaged settings", settings_to_json(Settings{}),
          [](const std::string& json) {
              (void)settings_to_json(settings_from_json(json));

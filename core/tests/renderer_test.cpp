@@ -224,6 +224,40 @@ void test_projection() {
     settings.projection = Projection::perspective;
     CHECK(project(camera, settings, {3, 3, 8}).column > 60.0F,
           "perspective pushes near points outward");
+    for (const Projection projection :
+         {Projection::orthographic, Projection::perspective}) {
+        settings.projection = projection;
+        const Vec3 back =
+            unproject(camera, settings, project(camera, settings, {3, 3, 8}));
+        CHECK(length(back - Vec3{3, 3, 8}) < 1e-3F,
+              "unproject is the reverse of project");
+    }
+}
+
+void test_translucent_shapes() {
+    Scene scene;
+    scene.radius = 10.0F;
+    scene.spheres.push_back({{0, 0, 0}, 4.0F, red});
+    scene.spheres.push_back({{0, 0, 5}, 2.0F, {0, 0, 255, 128}});   // in front
+    scene.spheres.push_back({{0, 0, -5}, 1.0F, {0, 255, 0, 128}});  // behind
+    scene.spheres.push_back({{7, 7, 0}, 1.0F, {0, 0, 255, 128}});   // aside
+    Renderer renderer;
+    const Image& image =
+        renderer.render(scene, camera_20_angstroms(), flat_settings());
+    const auto is_near = [](Color color, Color wanted) {
+        return std::abs(color.red - wanted.red) <= 2 &&
+               std::abs(color.green - wanted.green) <= 2 &&
+               std::abs(color.blue - wanted.blue) <= 2;
+    };
+    CHECK(is_near(pixel(image, 50, 50), {127, 0, 128, 255}),
+          "half-clear blue over red is purple");
+    CHECK(same(pixel(image, 65, 50), red),
+          "beside it, and in front of a hidden translucent shape, plain red");
+    CHECK(is_near(pixel(image, 85, 15), {127, 127, 255, 255}),
+          "over the background it is pale");
+    CHECK_EQUAL(
+        renderer.pick(scene, camera_20_angstroms(), flat_settings(), {2, 2}),
+        -1, "the background is still nothing");
 }
 
 void test_shapes_from_json() {
@@ -263,6 +297,50 @@ void test_shapes_from_json() {
         CHECK(testing::rejects([bad] { (void)shapes_from_json(bad); }),
               std::string("rejected: ") + bad);
     }
+}
+
+void test_rings_and_protein_ribbons(const std::string& fixture_dir) {
+    const Shapes ring = shapes_from_json(
+        R"({"rings": [{"center": [0, 0, 0], "axis": [0, 0, 2], "radius": 5,
+                        "thickness": 0.2, "color": "red", "tag": 4}]})");
+    CHECK_EQUAL(ring.cylinders.size(), std::size_t{60}, "a ring is 60 rods");
+    bool is_round = true;
+    for (const Cylinder& rod : ring.cylinders) {
+        is_round = is_round && std::fabs(length(rod.start) - 5.0F) < 1e-3F &&
+                   std::fabs(rod.start.z) < 1e-3F && rod.atom == 4;
+    }
+    CHECK(is_round, "all on the circle about the axis, all tagged");
+    const Shapes arc = shapes_from_json(
+        R"({"rings": [{"center": [0, 0, 0], "axis": [0, 0, 1], "radius": 5,
+                        "thickness": 0.2, "degrees": 90, "from": [0, 3, 0]}]})");
+    CHECK_EQUAL(arc.cylinders.size(), std::size_t{15}, "a quarter is 15");
+    CHECK(length(arc.cylinders.front().start - Vec3{0, 5, 0}) < 1e-3F &&
+              length(arc.cylinders.back().end - Vec3{-5, 0, 0}) < 1e-3F,
+          "an arc starts at `from` and turns counter-clockwise");
+    CHECK(testing::rejects([] {
+              (void)shapes_from_json(
+                  R"({"rings": [{"center": [0, 0, 0], "axis": [0, 0, 0],
+                                  "radius": 5, "thickness": 1}]})");
+          }),
+          "a ring needs an axis");
+
+    const Structure protein = parse_structure(
+        testing::read_fixture(fixture_dir + "/ubiquitin-backbone.pdb"));
+    Settings settings;
+    const Scene ribbon = build_scene(protein, settings);
+    const bool is_smooth = !ribbon.triangles.empty() &&
+                           length(ribbon.triangles.front().normals[0]) > 0.9F;
+    CHECK(is_smooth, "helices and strands are ribbons with smooth normals");
+    // Ubiquitin: a 12-residue helix, a short one, and a five-strand sheet.
+    const std::size_t pieces = ribbon.triangles.size() / 2;
+    const auto per_residue =
+        static_cast<std::size_t>(settings.styles.front().tube_smoothness);
+    CHECK(pieces > 35 * per_residue && pieces < 60 * per_residue,
+          "about 45 of its 76 residues are helix or strand, got " +
+              std::to_string(pieces / per_residue));
+    for (Style& style : settings.styles) style.ribbon_width = 0.0F;
+    CHECK(build_scene(protein, settings).triangles.empty(),
+          "ribbon_width 0 draws the plain tube");
 }
 
 void test_scene_building(const std::string& fixture_dir) {
@@ -362,11 +440,13 @@ void test_viewer_and_png(const std::string& fixture_dir) {
 void run_tests(const std::string& fixture_dir) {
     test_marks_draw_rings();
     test_projection();
+    test_translucent_shapes();
     test_shapes_from_json();
     test_sphere_coverage_and_depth();
     test_cylinder_and_triangle();
     test_perspective_enlarges_near_shapes();
     test_effects();
     test_scene_building(fixture_dir);
+    test_rings_and_protein_ribbons(fixture_dir);
     test_viewer_and_png(fixture_dir);
 }

@@ -16,6 +16,12 @@ namespace rna_render {
 
 namespace {
 
+/** Reports whether what lies behind a shape of this color shows through. */
+auto is_translucent(Color color) -> bool {
+    constexpr std::uint8_t solid = 255;
+    return color.alpha != solid;
+}
+
 /**
  * Converts a sample coordinate to an int. A shape very near the eye or very
  * large lands far outside the image, where a plain cast is undefined; here
@@ -116,6 +122,10 @@ public:
     [[nodiscard]] auto to_view(Vec3 point) const -> Vec3 {
         return camera_.rotation * (point - camera_.center);
     }
+    /** Turns a direction of the scene into the view. */
+    [[nodiscard]] auto turned(Vec3 direction) const -> Vec3 {
+        return camera_.rotation * direction;
+    }
     [[nodiscard]] auto is_too_near(float z) const -> bool {
         return is_perspective_ &&
                eye_distance_ - z < near_clip_fraction * eye_distance_;
@@ -159,6 +169,16 @@ public:
         return view_.samples_per_angstrom();
     }
 
+    /** A grid like @p other that draws into @p samples. */
+    SampleGrid(std::vector<Sample>& samples, const SampleGrid& other)
+        : view_(other.view_),
+          width_(other.width_),
+          height_(other.height_),
+          samples_(samples),
+          band_(other.band_) {
+        samples_.resize(static_cast<std::size_t>(width_) * height_);
+    }
+
     /** Returns a copy that clears and draws only the rows of @p band. */
     [[nodiscard]] auto clipped_to(RowBand band) const -> SampleGrid {
         SampleGrid clipped = *this;
@@ -174,9 +194,28 @@ public:
                 static_cast<std::ptrdiff_t>(band_.first) * width_,
             samples_.begin() + static_cast<std::ptrdiff_t>(band_.end) * width_,
             Sample{empty_depth, 0.0F, 0.0F, {}});
-        for (const Sphere& sphere : scene.spheres) draw(sphere);
-        for (const Cylinder& cylinder : scene.cylinders) draw(cylinder);
-        for (const Triangle& triangle : scene.triangles) draw(triangle);
+        const auto draw_layer = [this](const auto& shapes) {
+            for (const auto& shape : shapes) {
+                if (is_translucent(shape.color) == holds_translucent_) {
+                    draw(shape);
+                }
+            }
+        };
+        draw_layer(scene.spheres);
+        draw_layer(scene.cylinders);
+        draw_layer(scene.triangles);
+    }
+
+    /**
+     * Returns a copy that draws the translucent shapes instead of the solid
+     * ones into @p samples; each sample's `paint.mark` then holds the
+     * shape's alpha, not its mark bits.
+     */
+    [[nodiscard]] auto for_translucent(std::vector<Sample>& samples) const
+        -> SampleGrid {
+        SampleGrid grid(samples, *this);
+        grid.holds_translucent_ = true;
+        return grid;
     }
 
     /**
@@ -209,7 +248,8 @@ private:
         const bool has_mark = marks_ != nullptr && atom >= 0 &&
                               static_cast<std::size_t>(atom) < marks_->size();
         const std::uint8_t mark = has_mark ? (*marks_)[atom] : std::uint8_t{0};
-        return {color.red, color.green, color.blue, mark};
+        return {color.red, color.green, color.blue,
+                holds_translucent_ ? color.alpha : mark};
     }
 
     void draw(const Sphere& sphere) {
@@ -324,6 +364,13 @@ private:
             normalized(cross(corner[1] - corner[0], corner[2] - corner[0]));
         if (normal.z < 0.0F) normal = normal * -1.0F;  // both sides are visible
         const Paint paint = paint_of(triangle.color, triangle.atom);
+        // A curved surface gives each corner a normal; they are blended.
+        const bool is_smooth =
+            dot(triangle.normals[0], triangle.normals[0]) > 0.0F;
+        std::array<Vec3, 3> corner_normal;
+        for (std::size_t i = 0; is_smooth && i < 3; ++i) {
+            corner_normal[i] = view_.turned(triangle.normals[i]);
+        }
 
         const int first_row =
             std::max(band_.first, to_sample(std::min({y[0], y[1], y[2]})));
@@ -350,9 +397,16 @@ private:
                     w0 * corner[0].z + w1 * corner[1].z + w2 * corner[2].z;
                 Sample& sample =
                     samples_[static_cast<std::size_t>(row) * width_ + column];
-                if (depth > sample.depth) {
+                if (depth <= sample.depth) continue;
+                if (!is_smooth) {
                     sample = {depth, normal.x, normal.y, paint};
+                    continue;
                 }
+                Vec3 blended =
+                    normalized(corner_normal[0] * w0 + corner_normal[1] * w1 +
+                               corner_normal[2] * w2);
+                if (blended.z < 0.0F) blended = blended * -1.0F;
+                sample = {depth, blended.x, blended.y, paint};
             }
         }
     }
@@ -363,6 +417,7 @@ private:
     std::vector<Sample>& samples_;
     const std::vector<std::uint8_t>* marks_ = nullptr;
     RowBand band_{};
+    bool holds_translucent_ = false;
 };
 
 /*===========================================================================
@@ -690,6 +745,31 @@ struct SampleShader {
         return paint.mark == 0 ? lit : tinted(lit, paint.mark);
     }
 
+    /**
+     * Returns @p behind seen through the translucent surface @p ghost,
+     * whose `paint.mark` is its alpha. The surface is lit but has no
+     * outline, occlusion or fog.
+     */
+    [[nodiscard]] auto seen_through(const Sample& ghost, Color behind) const
+        -> Color {
+        constexpr float full = 255.0F;
+        const std::pair<float, float> shade = light.shade(ghost);
+        const float cover = static_cast<float>(ghost.paint.mark) / full;
+        const float kept =
+            static_cast<float>(behind.alpha) / full * (1.0F - cover);
+        const float total = cover + kept;
+        if (total <= 0.0F) return behind;
+        const auto channel = [&](std::uint8_t surface, std::uint8_t under) {
+            const float lit = std::min(
+                static_cast<float>(surface) * shade.first + shade.second, full);
+            return to_byte((lit * cover + static_cast<float>(under) * kept) /
+                           total);
+        };
+        return {channel(ghost.paint.red, behind.red),
+                channel(ghost.paint.green, behind.green),
+                channel(ghost.paint.blue, behind.blue), to_byte(total * full)};
+    }
+
 private:
     static auto opaque(const Highlight& highlight) -> Color {
         return {highlight.color.red, highlight.color.green,
@@ -785,6 +865,17 @@ auto project(const Camera& camera, const Settings& settings, Vec3 point)
             projector.row_of(in_view.y, scale), in_view.z};
 }
 
+auto unproject(const Camera& camera, const Settings& settings, ImagePoint point)
+    -> Vec3 {
+    const Projector projector(camera, settings, 1);
+    const float scale = projector.scale_at(point.depth);
+    const Vec3 in_view = {
+        (point.column - static_cast<float>(projector.width()) * 0.5F) / scale,
+        (static_cast<float>(projector.height()) * 0.5F - point.row) / scale,
+        point.depth};
+    return transposed(camera.rotation) * in_view + camera.center;
+}
+
 void Renderer::release_buffers() {
     // A new vector takes the place of each: clear() and `= {}` would keep
     // the memory.
@@ -792,6 +883,7 @@ void Renderer::release_buffers() {
         std::remove_reference_t<decltype(buffer)>().swap(buffer);
     };
     release(samples_);
+    release(ghosts_);
     release(depth_);
     release(blurred_);
     release(nearest_);
@@ -831,6 +923,16 @@ auto depth_range_of(const Scene& scene, const Camera& camera,
     return range;
 }
 
+auto has_translucent_shape(const Scene& scene) -> bool {
+    const auto has_one = [](const auto& shapes) {
+        return std::any_of(shapes.begin(), shapes.end(), [](const auto& shape) {
+            return is_translucent(shape.color);
+        });
+    };
+    return has_one(scene.spheres) || has_one(scene.cylinders) ||
+           has_one(scene.triangles);
+}
+
 /** Converts a width in image pixels to whole samples. */
 auto samples_across(float pixels, const Settings& settings) -> int {
     return static_cast<int>(
@@ -859,9 +961,14 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
     const DepthRange range = depth_range_of(scene, camera, settings);
 
     // 1. Cast every shape into the samples; give the background a depth.
+    //    Translucent shapes go into samples of their own.
+    const bool has_translucent = has_translucent_shape(scene);
+    const SampleGrid ghost_grid =
+        has_translucent ? grid.for_translucent(ghosts_) : grid;
     depth_.resize(sample_count);
     for_row_bands(size.height, [&](RowBand band) {
         grid.clipped_to(band).draw(scene);
+        if (has_translucent) ghost_grid.clipped_to(band).draw(scene);
         for_samples_of(band, size.width, [&](std::size_t i) {
             depth_[i] = std::max(samples_[i].depth, range.background);
         });
@@ -909,8 +1016,14 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
                                  has_marks ? &halo_ : nullptr};
     shaded_.resize(sample_count);
     for_row_bands(size.height, [&](RowBand band) {
-        for_samples_of(band, size.width,
-                       [&](std::size_t i) { shaded_[i] = shader.color(i); });
+        for_samples_of(band, size.width, [&](std::size_t i) {
+            shaded_[i] = shader.color(i);
+            const bool is_seen_through =
+                has_translucent && ghosts_[i].depth > samples_[i].depth;
+            if (is_seen_through) {
+                shaded_[i] = shader.seen_through(ghosts_[i], shaded_[i]);
+            }
+        });
     });
     image_.width = settings.width;
     image_.height = settings.height;

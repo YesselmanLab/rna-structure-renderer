@@ -78,6 +78,10 @@ struct Style {
     BaseStyle base_style = BaseStyle::slab;
     float base_radius = 0.3F;  ///< cartoon: rod and base-edge thickness
     std::string nucleic_trace_atom = "P";  ///< cartoon: atom the tube follows
+    /** cartoon: width of protein helices and strands; 0 draws a tube. */
+    float ribbon_width = 2.8F;
+    /** 0 = solid, 1 = invisible; what lies behind shows through. */
+    float transparency = 0.0F;
 };
 
 /** Colors each scheme draws from. */

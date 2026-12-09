@@ -72,6 +72,13 @@ auto object_placement(Viewer& viewer, Text name) -> val {
     return val::array(values.begin(), values.end());
 }
 
+/** Returns [x, y, z] of the scene point drawn at an image point. */
+auto unproject(Viewer& viewer, float column, float row, float depth) -> val {
+    const rna_render::Vec3 point = viewer.unproject({column, row, depth});
+    const std::array<float, 3> values = {point.x, point.y, point.z};
+    return val::array(values.begin(), values.end());
+}
+
 /** Returns [column, row, depth] of a scene point on the image. */
 auto project(Viewer& viewer, float x, float y, float z) -> val {
     const rna_render::ImagePoint point = viewer.project({x, y, z});
@@ -154,6 +161,12 @@ EMSCRIPTEN_BINDINGS(rna_structure_renderer) {
                   optional_override([](Viewer& viewer, Text color, Text atoms) {
                       viewer.color(color, atoms);
                   }))
+        .function(
+            "colorResidues", optional_override([](Viewer& viewer, Text atoms,
+                                                  const val& colors) {
+                viewer.color_residues(
+                    atoms, emscripten::vecFromJSArray<std::string>(colors));
+            }))
         .function("remove", optional_override([](Viewer& viewer, Text atoms) {
                       return viewer.remove(atoms);
                   }))
@@ -199,5 +212,6 @@ EMSCRIPTEN_BINDINGS(rna_structure_renderer) {
                       viewer.set_view(numbers_from<13>(values));
                   }))
         .function("project", &project)
+        .function("unproject", &unproject)
         .function("render", &render);
 }

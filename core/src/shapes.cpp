@@ -64,6 +64,15 @@ public:
         return value;
     }
 
+    /** Reads a key that may be left out. */
+    template <class Value>
+    [[nodiscard]] auto optional(std::string_view key, Value fallback) const
+        -> Value {
+        const JsonValue* member = find_member(json_, key);
+        if (member != nullptr) read_json(*member, fallback, path(key));
+        return fallback;
+    }
+
     [[nodiscard]] auto color() const -> Color {
         Color color = default_shape_color;
         const JsonValue* member = find_member(json_, "color");
@@ -134,6 +143,53 @@ void add_cone(Shapes& shapes, const Entry& entry) {
     }
 }
 
+/**
+ * A ring (a torus) is drawn as a closed chain of short rods around its
+ * axis. With "degrees" below 360 it is an arc that starts at "from", a
+ * direction from the center.
+ */
+void add_ring(Shapes& shapes, const Entry& entry) {
+    constexpr float full_turn = 360.0F;
+    constexpr float degrees_per_rod = 6.0F;
+    const Vec3 center = entry.required<Vec3>("center");
+    const Vec3 axis_given = entry.required<Vec3>("axis");
+    const float radius = entry.required<float>("radius");
+    const float thickness = entry.required<float>("thickness");
+    const float degrees = entry.optional("degrees", full_turn);
+    const Color color = entry.color();
+    const int tag = entry.tag();
+    const bool is_usable =
+        length(axis_given) > 0.0F && degrees > 0.0F && degrees <= full_turn;
+    if (!is_usable) {
+        fail_setting("rings",
+                     "need an axis with a length and degrees in "
+                     "(0, 360]");
+    }
+    const Vec3 axis = normalized(axis_given);
+    const Vec3 helper =
+        std::fabs(axis.x) < 0.9F ? Vec3{1, 0, 0} : Vec3{0, 1, 0};
+    Vec3 side = entry.optional("from", cross(axis, helper));
+    side = side - axis * dot(side, axis);  // "from" need not be square to it
+    if (length(side) <= 0.0F) side = cross(axis, helper);
+    side = normalized(side);
+    const Vec3 other = cross(axis, side);
+    const int rod_count =
+        std::max(1, static_cast<int>(std::ceil(degrees / degrees_per_rod)));
+    const auto point_at = [&](int step) {
+        const float angle = degrees * 3.14159265F / 180.0F *
+                            static_cast<float>(step) /
+                            static_cast<float>(rod_count);
+        return center +
+               (side * std::cos(angle) + other * std::sin(angle)) * radius;
+    };
+    shapes.spheres.push_back({point_at(0), thickness, color, tag});
+    for (int step = 0; step < rod_count; ++step) {
+        shapes.cylinders.push_back(
+            {point_at(step), point_at(step + 1), thickness, color, tag});
+        shapes.spheres.push_back({point_at(step + 1), thickness, color, tag});
+    }
+}
+
 /** Reads one entry of "triangles". */
 void add_triangle(Shapes& shapes, const Entry& entry) {
     shapes.triangles.push_back(
@@ -187,7 +243,11 @@ void check_sizes(const Shapes& shapes) {
 }  // namespace
 
 auto shapes_from_json(std::string_view json) -> Shapes {
-    const std::array<ShapeKind, 4> kinds = {{
+    const std::array<ShapeKind, 5> kinds = {{
+        {"rings",
+         {"center", "axis", "radius", "thickness", "degrees", "from", "color",
+          "tag"},
+         add_ring},
         {"spheres", {"center", "radius", "color", "tag"}, add_sphere},
         {"cylinders", {"start", "end", "radius", "color", "tag"}, add_cylinder},
         {"cones", {"base", "tip", "radius", "color", "tag"}, add_cone},
@@ -195,7 +255,7 @@ auto shapes_from_json(std::string_view json) -> Shapes {
     }};
     const JsonValue document = JsonParser(json).parse_document();
     check_keys(document, "shapes",
-               {"spheres", "cylinders", "cones", "triangles"});
+               {"spheres", "cylinders", "cones", "triangles", "rings"});
     Shapes shapes;
     for (const ShapeKind& kind : kinds) {
         const JsonValue* list = find_member(document, kind.list);

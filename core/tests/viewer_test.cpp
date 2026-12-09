@@ -403,6 +403,36 @@ void test_box_selection_and_grid(const std::string& text) {
                 "and the overlay returns");
 }
 
+void test_many_colors_and_transparency(const std::string& text) {
+    Viewer viewer;
+    viewer.set_settings_json(flat_settings_json());
+    viewer.load_structure(text, "junction");
+    viewer.run("as spheres");
+    const std::size_t residue_count = parse_structure(text).residues.size();
+    std::vector<std::string> colors(residue_count, "red");
+    colors[0] = "";  // stays as it was
+    viewer.color_residues("all", colors);
+    const int red_pixels = count_pixels(viewer.render(), red);
+    CHECK(red_pixels > 500, "every residue but the first turned red");
+    colors[1] = "no-such-color";
+    CHECK(
+        testing::rejects([&] { viewer.color_residues("all", colors); }) &&
+            testing::rejects([&] { viewer.color_residues("resi 1", colors); }),
+        "a bad color or a wrong count changes nothing");
+    CHECK_EQUAL(count_pixels(viewer.render(), red), red_pixels, "nothing");
+    CHECK(viewer.undo() && count_pixels(viewer.render(), red) == 0,
+          "all of it is one undo step");
+    (void)viewer.redo();
+
+    viewer.run("set transparency, 0.5, all");
+    CHECK_EQUAL(count_pixels(viewer.render(), red), 0,
+                "see-through red over white is no longer pure red");
+    CHECK(testing::rejects([&] { viewer.run("set transparency, 2"); }),
+          "transparency is 0 to 1");
+    viewer.run("set transparency, 0");
+    CHECK_EQUAL(count_pixels(viewer.render(), red), red_pixels, "solid again");
+}
+
 void test_pointer(const std::string& text) {
     constexpr Color selection_ring = {255, 0, 255, 255};
     constexpr Color hover_ring = {0, 170, 255, 255};
@@ -503,6 +533,7 @@ void run_tests(const std::string& fixture_dir) {
     test_remove_and_frames(viewer, text);
     test_objects(text);
     test_pointer(text);
+    test_many_colors_and_transparency(text);
     test_undo(text);
     test_box_selection_and_grid(text);
     Viewer empty;

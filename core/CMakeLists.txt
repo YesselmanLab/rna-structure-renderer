@@ -4,6 +4,7 @@ add_library(rna_render_core
   src/settings.cpp
   src/display.cpp
   src/scene.cpp
+  src/ribbon.cpp
   src/shapes.cpp
   src/renderer.cpp
   src/png.cpp

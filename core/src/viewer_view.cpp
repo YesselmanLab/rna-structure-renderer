@@ -235,6 +235,13 @@ auto Viewer::project(Vec3 point) -> ImagePoint {
     return rna_render::project(camera_, settings_, point);
 }
 
+auto Viewer::unproject(ImagePoint point) -> Vec3 {
+    check_numbers({point.column, point.row, point.depth},
+                  "the numbers of an image point");
+    fit_view_if_unset();
+    return rna_render::unproject(camera_, settings_, point);
+}
+
 /*===========================================================================
  *  Moving objects
  *==========================================================================*/

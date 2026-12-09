@@ -11,6 +11,8 @@
 #include <cmath>
 #include <string_view>
 
+#include "ribbon.hpp"
+
 namespace rna_render {
 
 namespace {
@@ -134,7 +136,12 @@ struct StyleContext {
     [[nodiscard]] auto color(int atom_index) const -> Color {
         const auto slot = static_cast<std::size_t>(style.representation);
         const AtomLook& look = display.atoms[atom_index];
-        return colorist.color(look.scheme[slot], look.color[slot], atom_index);
+        Color color =
+            colorist.color(look.scheme[slot], look.color[slot], atom_index);
+        const float solid = 1.0F - style.transparency;
+        color.alpha = static_cast<std::uint8_t>(
+            std::lround(static_cast<float>(color.alpha) * solid));
+        return color;
     }
 };
 
@@ -339,11 +346,50 @@ void add_base(Scene& scene, const StyleContext& context,
     if (is_purine) add_ring(scene, context, point, five_ring);
 }
 
+/** Returns a protein strand as ribbon points: each with its C to O side. */
+auto ribbon_points(const StyleContext& context,
+                   const std::vector<TracePoint>& strand)
+    -> std::vector<RibbonPoint> {
+    std::vector<RibbonPoint> points;
+    for (const TracePoint& point : strand) {
+        const Residue& residue =
+            context.structure.residues[point.residue_index];
+        const int carbon = find_atom(context.structure, residue, "C");
+        const int oxygen = find_atom(context.structure, residue, "O");
+        Vec3 side;
+        if (carbon >= 0 && oxygen >= 0) {
+            side = normalized(context.structure.atoms[oxygen].position -
+                              context.structure.atoms[carbon].position);
+        }
+        points.push_back({point.position, side, point.color, point.atom});
+    }
+    return points;
+}
+
 void add_cartoon(Scene& scene, const StyleContext& context) {
+    const Style& style = context.style;
+    std::vector<std::vector<RibbonPoint>> proteins;
     for (const std::vector<TracePoint>& strand : find_strands(context)) {
-        add_tube(scene, strand, context.style);
-        if (context.style.base_style == BaseStyle::none) continue;
+        const ResidueKind kind =
+            context.structure.residues[strand.front().residue_index].kind;
+        const bool is_ribbon =
+            kind == ResidueKind::protein && style.ribbon_width > 0.0F;
+        if (is_ribbon) {
+            proteins.push_back(ribbon_points(context, strand));
+            continue;
+        }
+        add_tube(scene, strand, style);
+        if (style.base_style == BaseStyle::none) continue;
         for (const TracePoint& point : strand) add_base(scene, context, point);
+    }
+    // Strands pair across chains, so the folds are found for all at once.
+    assign_folds(proteins);
+    constexpr float loop_thinning = 0.45F;  // of the nucleic tube's radius
+    const RibbonSizes sizes = {style.ribbon_width,
+                               style.tube_radius * loop_thinning,
+                               style.tube_smoothness};
+    for (const std::vector<RibbonPoint>& chain : proteins) {
+        add_ribbon(scene, chain, sizes);
     }
 }
 

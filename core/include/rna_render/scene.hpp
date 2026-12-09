@@ -8,6 +8,7 @@
  * scene, and only a change of structure, frame or display rebuilds it.
  */
 
+#include <array>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -20,6 +21,10 @@
 namespace rna_render {
 
 /**
+ * A shape whose color has alpha below 255 is translucent: what lies behind
+ * it shows through. Of several translucent shapes in front of each other
+ * only the nearest is drawn. A click picks it like any other shape.
+ *
  * Every shape carries a pick id in `atom`, which is what a click on the
  * image reports: an atom index (cartoon shapes give their residue's
  * backbone atom), -1 for nothing, or -2 - n for the n-th tagged shape an
@@ -41,13 +46,18 @@ struct Cylinder {
     int atom = -1;
 };
 
-/** A flat triangle, visible from both sides. */
+/** A triangle, visible from both sides. */
 struct Triangle {
     Vec3 a;
     Vec3 b;
     Vec3 c;
     Color color;
     int atom = -1;
+    /**
+     * Unit normals at a, b and c, for a curved surface made of triangles;
+     * left zero, the triangle is flat.
+     */
+    std::array<Vec3, 3> normals{};
 };
 
 /** A set of shapes, in angstroms. */
@@ -109,6 +119,10 @@ void fit_bounds(Scene& scene);
  *                (ends are rounded)
  *   "cones":     [{"base": [..], "tip": [..], "radius": 1, "color": ".."}]
  *   "triangles": [{"a": [..], "b": [..], "c": [..], "color": ".."}]
+ *   "rings":     [{"center": [..], "axis": [..], "radius": 8,
+ *                  "thickness": 0.3, "color": ".."}]
+ *                (a torus; "degrees": 90 and "from": [..] make it an arc)
+ * A color with alpha, "#rrggbbaa", makes a shape translucent.
  * @return The shapes, with each shape's `atom` holding its tag (-1 = none).
  * @throws std::invalid_argument on an unknown key or a bad value.
  */

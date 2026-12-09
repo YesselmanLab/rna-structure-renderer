@@ -142,6 +142,19 @@ class Viewer:
         """
         self._core.color(color, expression)
 
+    def color_residues(self, colors: Sequence[str], expression: str = "all") -> None:
+        """Color many residues in one step.
+
+        Args:
+            colors: One color per residue of the selection, in the order of the
+                structure; "" leaves a residue as it is.
+            expression: The residues, such as an object's name.
+
+        Raises:
+            ValueError: If the count differs or a color is bad.
+        """
+        self._core.color_residues(expression, list(colors))
+
     def object_placement(self, name: str) -> np.ndarray:
         """Return where an object sits, as a 3 x 4 array [rotation | shift].
 
@@ -188,6 +201,15 @@ class Viewer:
         """Return (column, row, depth) of a scene point on the image."""
         x, y, z = point
         return self._core.project(x, y, z)
+
+    def unproject(
+        self, column: float, row: float, depth: float
+    ) -> tuple[float, float, float]:
+        """Return the scene point drawn at an image point; the reverse of project.
+
+        Take ``depth`` from ``project`` of what should stay under the pointer.
+        """
+        return self._core.unproject(column, row, depth)
 
     @classmethod
     def fetch(
