@@ -54,7 +54,7 @@ void run_tests(const std::string& /*fixture_dir*/) {
             "styles": [{"select": "all", "representation": "spheres",
                         "color_scheme": "uniform", "color": "#11223380"}]})");
     CHECK_EQUAL(partial.width, 320, "a given key is read");
-    CHECK_EQUAL(partial.height, 600, "an absent key keeps its default");
+    CHECK_EQUAL(partial.height, 900, "an absent key keeps its default");
     CHECK_EQUAL(partial.outline.width_pixels, 0.0F, "nested key");
     CHECK_EQUAL(partial.outline.depth_step, 1.5F,
                 "nested sibling keeps default");

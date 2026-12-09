@@ -123,8 +123,8 @@ struct Highlight {
 
 /** Everything that decides what an image looks like. */
 struct Settings {
-    int width = 800;                          ///< pixels
-    int height = 600;                         ///< pixels
+    int width = 1200;                         ///< pixels
+    int height = 900;                         ///< pixels
     Color background = {255, 255, 255, 255};  ///< "#00000000" = transparent
     int supersample =
         2;  ///< samples per pixel edge; 1 = fastest, 3 = smoothest
