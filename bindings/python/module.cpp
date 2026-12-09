@@ -80,6 +80,7 @@ PYBIND11_MODULE(_core, module) {
                  viewer.turn_object(name, {x, y, z});
              })
         .def("resize", &Viewer::resize)
+        .def("release_buffers", &Viewer::release_buffers)
         .def("disable",
              [](Viewer& viewer, Text atoms) { viewer.disable(atoms); })
         .def("enable", [](Viewer& viewer, Text atoms) { viewer.enable(atoms); })

@@ -16,12 +16,21 @@ namespace rna_render {
 
 namespace {
 
+/**
+ * Converts a sample coordinate to an int. A shape very near the eye or very
+ * large lands far outside the image, where a plain cast is undefined; here
+ * it lands on a far-away sample instead, and nan before every sample.
+ */
+auto to_sample(float coordinate) -> int {
+    constexpr float farthest = 1e9F;
+    if (!(coordinate > -farthest)) return static_cast<int>(-farthest);
+    return static_cast<int>(std::min(coordinate, farthest));
+}
+
 using Paint = Renderer::Paint;
 using Sample = Renderer::Sample;
 
 constexpr float empty_depth = -1e30F;
-constexpr int max_image_side = 16384;
-constexpr int max_supersample = 4;
 // Shapes closer to the eye than this fraction of the eye distance are
 // skipped, which keeps the perspective scale finite.
 constexpr float near_clip_fraction = 0.05F;
@@ -89,12 +98,14 @@ public:
         : camera_(camera),
           width_(settings.width * samples_per_pixel),
           height_(settings.height * samples_per_pixel),
-          samples_per_angstrom_(static_cast<float>(std::min(width_, height_)) /
-                                (2.0F * camera.view_radius)),
           is_perspective_(settings.projection == Projection::perspective) {
+        const float view_radius =
+            std::clamp(camera.view_radius, min_view_radius, max_view_radius);
+        samples_per_angstrom_ = static_cast<float>(std::min(width_, height_)) /
+                                (2.0F * view_radius);
         const float half_angle =
             settings.field_of_view_degrees * 3.14159265F / 360.0F;
-        eye_distance_ = camera.view_radius / std::tan(half_angle);
+        eye_distance_ = view_radius / std::tan(half_angle);
     }
 
     [[nodiscard]] auto width() const -> int { return width_; }
@@ -209,19 +220,17 @@ private:
         const float radius = sphere.radius * scale;
         const float x = view_.column_of(center.x, scale);
         const float y = view_.row_of(center.y, scale);
-        const int last_row =
-            std::min(band_.end - 1, static_cast<int>(y + radius));
-        for (int row = std::max(band_.first, static_cast<int>(y - radius));
+        const int last_row = std::min(band_.end - 1, to_sample(y + radius));
+        for (int row = std::max(band_.first, to_sample(y - radius));
              row <= last_row; ++row) {
             const float dy = static_cast<float>(row) + 0.5F - y;
             const float half_chord_squared = radius * radius - dy * dy;
             if (half_chord_squared <= 0.0F) continue;
             const float half_chord = std::sqrt(half_chord_squared);
             const int first =
-                std::max(0, static_cast<int>(std::ceil(x - half_chord - 0.5F)));
-            const int last =
-                std::min(width_ - 1,
-                         static_cast<int>(std::floor(x + half_chord - 0.5F)));
+                std::max(0, to_sample(std::ceil(x - half_chord - 0.5F)));
+            const int last = std::min(
+                width_ - 1, to_sample(std::floor(x + half_chord - 0.5F)));
             Sample* sample =
                 &samples_[static_cast<std::size_t>(row) * width_ + first];
             for (int column = first; column <= last; ++column, ++sample) {
@@ -263,14 +272,14 @@ private:
         if (side_on < 1e-5F) return;
         const Paint paint = paint_of(cylinder.color, cylinder.atom);
 
-        const int first_row = std::max(
-            band_.first, static_cast<int>(std::min(start_y, end_y) - radius));
+        const int first_row =
+            std::max(band_.first, to_sample(std::min(start_y, end_y) - radius));
         const int last_row = std::min(
-            band_.end - 1, static_cast<int>(std::max(start_y, end_y) + radius));
+            band_.end - 1, to_sample(std::max(start_y, end_y) + radius));
         const int first_column =
-            std::max(0, static_cast<int>(std::min(start_x, end_x) - radius));
-        const int last_column = std::min(
-            width_ - 1, static_cast<int>(std::max(start_x, end_x) + radius));
+            std::max(0, to_sample(std::min(start_x, end_x) - radius));
+        const int last_column =
+            std::min(width_ - 1, to_sample(std::max(start_x, end_x) + radius));
         for (int row = first_row; row <= last_row; ++row) {
             const float dy = static_cast<float>(row) + 0.5F - start_y;
             Sample* sample = &samples_[static_cast<std::size_t>(row) * width_ +
@@ -316,14 +325,14 @@ private:
         if (normal.z < 0.0F) normal = normal * -1.0F;  // both sides are visible
         const Paint paint = paint_of(triangle.color, triangle.atom);
 
-        const int first_row = std::max(
-            band_.first, static_cast<int>(std::min({y[0], y[1], y[2]})));
-        const int last_row = std::min(
-            band_.end - 1, static_cast<int>(std::max({y[0], y[1], y[2]})));
+        const int first_row =
+            std::max(band_.first, to_sample(std::min({y[0], y[1], y[2]})));
+        const int last_row =
+            std::min(band_.end - 1, to_sample(std::max({y[0], y[1], y[2]})));
         const int first_column =
-            std::max(0, static_cast<int>(std::min({x[0], x[1], x[2]})));
-        const int last_column = std::min(
-            width_ - 1, static_cast<int>(std::max({x[0], x[1], x[2]})));
+            std::max(0, to_sample(std::min({x[0], x[1], x[2]})));
+        const int last_column =
+            std::min(width_ - 1, to_sample(std::max({x[0], x[1], x[2]})));
         for (int row = first_row; row <= last_row; ++row) {
             const float py = static_cast<float>(row) + 0.5F;
             for (int column = first_column; column <= last_column; ++column) {
@@ -756,25 +765,14 @@ void downsample(const std::vector<Color>& shaded, int supersample, Image& image,
     }
 }
 
-void check_image_size(const Settings& settings) {
-    const auto is_valid_side = [](int side) {
-        return side >= 1 && side <= max_image_side;
-    };
-    if (!is_valid_side(settings.width) || !is_valid_side(settings.height)) {
-        throw std::invalid_argument(
-            "width and height must be between 1 and 16384");
-    }
-    if (settings.supersample < 1 || settings.supersample > max_supersample) {
-        throw std::invalid_argument("supersample must be between 1 and 4");
-    }
-}
-
 }  // namespace
 
 auto fit_camera(const Scene& scene) -> Camera {
     Camera camera;
     camera.center = scene.center;
-    camera.view_radius = scene.radius;
+    // A scene of one point has no radius to fit.
+    camera.view_radius =
+        std::clamp(scene.radius, min_view_radius, max_view_radius);
     return camera;
 }
 
@@ -787,9 +785,25 @@ auto project(const Camera& camera, const Settings& settings, Vec3 point)
             projector.row_of(in_view.y, scale), in_view.z};
 }
 
+void Renderer::release_buffers() {
+    // A new vector takes the place of each: clear() and `= {}` would keep
+    // the memory.
+    const auto release = [](auto& buffer) {
+        std::remove_reference_t<decltype(buffer)>().swap(buffer);
+    };
+    release(samples_);
+    release(depth_);
+    release(blurred_);
+    release(nearest_);
+    release(scratch_);
+    release(halo_);
+    release(halo_scratch_);
+    release(shaded_);
+}
+
 auto Renderer::pick(const Scene& scene, const Camera& camera,
                     const Settings& settings, Pixel pixel) -> int {
-    check_image_size(settings);
+    check_settings(settings);
     const bool is_on_image = pixel.column >= 0 &&
                              pixel.column < settings.width && pixel.row >= 0 &&
                              pixel.row < settings.height;
@@ -837,7 +851,7 @@ void for_samples_of(RowBand band, int width, Work work) {
 
 auto Renderer::render(const Scene& scene, const Camera& camera,
                       const Settings& settings) -> const Image& {
-    check_image_size(settings);
+    check_settings(settings);
     const SampleGrid grid(samples_, camera, settings);
     const GridSize size = {grid.width(), grid.height()};
     const auto sample_count =

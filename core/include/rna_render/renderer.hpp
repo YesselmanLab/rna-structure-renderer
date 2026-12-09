@@ -25,6 +25,14 @@ struct Camera {
     float view_radius = 1.0F;  ///< angstroms from the middle to the short edge
 };
 
+/**
+ * The range of Camera::view_radius, in angstroms: an atom fills the image
+ * at the one end and a ribosome is a dot at the other. The renderer draws a
+ * radius outside it as the nearest end.
+ */
+constexpr float min_view_radius = 0.01F;
+constexpr float max_view_radius = 1e6F;
+
 /** Returns a camera that shows the whole scene, unrotated. */
 [[nodiscard]] auto fit_camera(const Scene& scene) -> Camera;
 
@@ -86,6 +94,14 @@ public:
      */
     auto render(const Scene& scene, const Camera& camera,
                 const Settings& settings) -> const Image&;
+
+    /**
+     * Frees the working memory kept between frames (about 40 bytes per
+     * sample; 170 MB at 1200 x 900, supersample 2). The last image stays
+     * valid and the next render() takes the memory again. For a page or a
+     * program that holds many viewers and draws few of them at a time.
+     */
+    void release_buffers();
 
     /**
      * Finds what was drawn at a pixel.

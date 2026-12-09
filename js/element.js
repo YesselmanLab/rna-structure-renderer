@@ -64,6 +64,7 @@ class RnaStructureViewer extends HTMLElement {
   }
 
   disconnectedCallback() {
+    this.loadCount += 1; // a load still under way must not finish
     this.panel?.remove();
     this.viewer?.delete();
     this.panel = null;
@@ -73,8 +74,23 @@ class RnaStructureViewer extends HTMLElement {
   attributeChangedCallback(name) {
     if (!this.isConnected || this.viewer === null) return;
     if (name === "panel") this.showPanel();
-    else if (name === "layout") this.viewer.setLayout(this.getAttribute("layout") ?? "overlay");
+    else if (name === "layout") this.changeLayout();
     else this.reload();
+  }
+
+  changeLayout() {
+    try {
+      this.viewer.setLayout(this.getAttribute("layout") ?? "overlay");
+      this.parts.message.textContent = "";
+    } catch (error) {
+      this.report(error);
+    }
+  }
+
+  /** Shows an error under the image and sends it as an `error` event. */
+  report(error) {
+    this.parts.message.textContent = error.message;
+    this.dispatchEvent(new CustomEvent("error", { detail: error.message }));
   }
 
   showPanel() {
@@ -85,26 +101,33 @@ class RnaStructureViewer extends HTMLElement {
   /** Loads what the attributes name, replacing what is shown. */
   async reload() {
     const loadNumber = ++this.loadCount;
+    // False once the element left the page or a newer load began.
+    const isCurrent = () => loadNumber === this.loadCount && this.viewer !== null;
     this.parts.message.textContent = "";
     try {
-      this.viewer ??= await createViewer(this.parts.canvas, { autoResize: true });
+      if (this.viewer === null) {
+        const viewer = await createViewer(this.parts.canvas, { autoResize: true });
+        const isWanted = loadNumber === this.loadCount && this.viewer === null;
+        if (isWanted) this.viewer = viewer;
+        else viewer.delete(); // the element left the page, or another load made one
+      }
       const texts = await Promise.all(wordsOf(this.getAttribute("src")).map(async (url) => {
         const response = await fetch(url);
         if (!response.ok) throw new Error(`${url}: ${response.status} ${response.statusText}`);
         return [await response.text(), objectNameOf(url)];
       }));
-      if (loadNumber !== this.loadCount || this.viewer === null) return;
+      if (!isCurrent()) return;
       this.apply(texts);
       for (const pdbId of wordsOf(this.getAttribute("pdb-id"))) {
         await this.viewer.fetch(pdbId, { add: this.viewer.summary().objects.length > 0 });
+        if (!isCurrent()) return;
       }
       this.applyLook();
       this.showPanel();
       this.resolveReady(this.viewer);
       this.dispatchEvent(new CustomEvent("ready", { detail: this.viewer }));
     } catch (error) {
-      this.parts.message.textContent = error.message;
-      this.dispatchEvent(new CustomEvent("error", { detail: error.message }));
+      if (loadNumber === this.loadCount) this.report(error);
     }
   }
 

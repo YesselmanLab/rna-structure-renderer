@@ -61,6 +61,10 @@ export async function defaultSettings() {
 const MOVING_FRAME_BUDGET_MS = 34;
 // This long after the last movement, a full-quality frame replaces a lesser one.
 const FULL_QUALITY_DELAY_MS = 120;
+// A viewer that has drawn nothing for this long frees its drawing memory.
+const IDLE_RELEASE_MS = 3000;
+const OUT_OF_MEMORY =
+  "out of memory: too many viewers are drawing at once, or the image is too large";
 // A still frame takes at most this many samples (pixels times supersample
 // squared); a canvas beyond that is drawn with one sample per pixel, which
 // on the dense screens that have so many pixels is already sharp.
@@ -113,13 +117,14 @@ export class CanvasViewer {
    */
   constructor(module, canvas, { autoResize = false, maxPixelRatio = 2, tooltip = true } = {}) {
     this.module = module;
-    this.core = new module.Viewer();
+    this.core = this.callCore(() => new module.Viewer());
     this.canvas = canvas;
     /** "view": drags move the view. "move": they move the object under the pointer. */
     this.mouseMode = "view";
     this.handlers = { change: new Set(), click: new Set(), hover: new Set(), move: new Set(), frame: new Set() };
     this.wantedQuality = null; // of the frame waiting for the next animation frame
     this.fullQualityTimer = null;
+    this.idleTimer = null; // frees the drawing memory, see releaseWhenIdle
     this.playTimer = null;
     this.controls = null; // the mouse and keys, see controls.js
     this.cellNames = []; // the names over the cells of the grid
@@ -473,7 +478,7 @@ export class CanvasViewer {
    *   `depth` in angstroms toward the viewer.
    */
   project(point) {
-    const [column, row, depth] = this.core.project(...point);
+    const [column, row, depth] = this.callCore(() => this.core.project(...point));
     const box = this.canvas?.getBoundingClientRect();
     const cssPerPixel = box === undefined ? 1 : box.width / this.width;
     return { column, row, depth, x: column * cssPerPixel, y: row * cssPerPixel };
@@ -584,19 +589,19 @@ export class CanvasViewer {
 
   /** Turns the view, in degrees, about the screen's x, y and z axes. */
   rotate(x, y, z = 0) {
-    this.core.rotate(x, y, z);
+    this.callCore(() => this.core.rotate(x, y, z));
     this.drawMoving();
   }
 
   /** Magnifies the view by a factor. */
   zoom(factor) {
-    this.core.zoom(factor);
+    this.callCore(() => this.core.zoom(factor));
     this.drawMoving();
   }
 
   /** Slides everything by a number of image pixels. */
   pan(right, down) {
-    this.core.pan(right, down);
+    this.callCore(() => this.core.pan(right, down));
     this.drawMoving();
   }
 
@@ -619,7 +624,7 @@ export class CanvasViewer {
 
   /** @param {number[]} view A view that getView() returned. */
   setView(view) {
-    this.core.setView(view);
+    this.callCore(() => this.core.setView(view));
     this.draw();
   }
 
@@ -635,7 +640,8 @@ export class CanvasViewer {
    *   A copy of the pixels, four bytes (R, G, B, A) each, top row first.
    */
   render(quality = "full") {
-    const pixels = this.core.render(quality === "fast");
+    const pixels = this.callCore(() => this.core.render(quality === "fast"));
+    this.releaseWhenIdle();
     return { width: this.width, height: this.height, rgba: new Uint8ClampedArray(pixels) };
   }
 
@@ -683,6 +689,18 @@ export class CanvasViewer {
       this.frameMs[kind] = performance.now() - start;
     }
     this.placeCellNames();
+    this.releaseWhenIdle();
+  }
+
+  /**
+   * Gives the drawing memory back (about 170 MB at 1200 x 900) once nothing
+   * has been drawn for a while, so a page can hold many viewers. The next
+   * frame takes it again.
+   */
+  releaseWhenIdle() {
+    clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => this.core.releaseBuffers(), IDLE_RELEASE_MS);
+    this.idleTimer.unref?.(); // in node, do not keep the process alive for it
   }
 
   /**
@@ -751,6 +769,7 @@ export class CanvasViewer {
   /** Frees the C++ viewer; the object must not be used afterwards. */
   delete() {
     clearTimeout(this.fullQualityTimer);
+    clearTimeout(this.idleTimer);
     clearInterval(this.playTimer);
     this.sizeObserver?.disconnect();
     this.controls?.detach();
@@ -766,7 +785,8 @@ export class CanvasViewer {
     } catch (error) {
       const isCppException = error instanceof WebAssembly.Exception;
       if (!isCppException) throw error;
-      const message = this.module.getExceptionMessage(error)[1];
+      const [type, text] = this.module.getExceptionMessage(error);
+      const message = type === "std::bad_alloc" ? OUT_OF_MEMORY : text;
       this.module.decrementExceptionRefcount(error);
       throw new Error(message);
     }

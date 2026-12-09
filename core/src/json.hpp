@@ -77,8 +77,16 @@ private:
 
     auto parse_value() -> JsonValue {
         const char c = peek();
-        if (c == '{') return parse_object();
-        if (c == '[') return parse_array();
+        const bool is_nested = c == '{' || c == '[';
+        if (is_nested) {
+            // No document here nests deeper than 4; deep nesting would
+            // overflow the stack.
+            constexpr int max_nesting = 32;
+            if (++nesting_ > max_nesting) fail("nested too deep");
+            JsonValue value = c == '{' ? parse_object() : parse_array();
+            --nesting_;
+            return value;
+        }
         JsonValue value;
         if (c == '"') {
             value.type = JsonValue::Type::string;
@@ -142,12 +150,20 @@ private:
         const std::string rest(text_.substr(position_, 40));
         char* end = nullptr;
         const double number = std::strtod(rest.c_str(), &end);
-        if (end == rest.c_str()) fail("expected a value");
+        // strtod also reads "nan", "inf" and hexadecimal, which JSON has not.
+        const bool starts_as_number =
+            !rest.empty() && (rest.front() == '-' ||
+                              (rest.front() >= '0' && rest.front() <= '9'));
+        if (end == rest.c_str() || !starts_as_number ||
+            !std::isfinite(number)) {
+            fail("expected a value");
+        }
         position_ += static_cast<std::size_t>(end - rest.c_str());
         return number;
     }
 
     std::string_view text_;
+    int nesting_ = 0;
     std::size_t position_ = 0;
 };
 
@@ -164,6 +180,9 @@ inline void read_json(const JsonValue& json, float& value,
                       const std::string& where) {
     if (json.type != JsonValue::Type::number)
         fail_setting(where, "must be a number");
+    // Beyond this a double does not fit a float.
+    constexpr double largest = 1e30;
+    if (std::abs(json.number) > largest) fail_setting(where, "is too large");
     value = static_cast<float>(json.number);
 }
 
@@ -172,6 +191,8 @@ inline void read_json(const JsonValue& json, int& value,
     const bool is_whole = json.type == JsonValue::Type::number &&
                           json.number == std::floor(json.number);
     if (!is_whole) fail_setting(where, "must be a whole number");
+    constexpr double largest = 2e9;  // fits an int
+    if (std::abs(json.number) > largest) fail_setting(where, "is too large");
     value = static_cast<int>(json.number);
 }
 
@@ -206,10 +227,21 @@ inline void read_json(const JsonValue& json, Vec3& value,
 
 /** Returns @p text as a JSON string, quotes included. */
 inline auto quoted(std::string_view text) -> std::string {
+    // Structure files are ASCII; a damaged one may hold any byte. Control
+    // characters are escaped and bytes past ASCII become '?', so the result
+    // is always valid JSON and valid UTF-8.
+    constexpr char hex[] = "0123456789abcdef";
     std::string out = "\"";
     for (const char c : text) {
+        const auto byte = static_cast<unsigned char>(c);
+        if (byte < 0x20) {
+            out += "\\u00";
+            out += hex[byte >> 4];
+            out += hex[byte & 15];
+            continue;
+        }
         if (c == '"' || c == '\\') out += '\\';
-        out += c;
+        out += byte < 0x80 ? c : '?';
     }
     return out + '"';
 }

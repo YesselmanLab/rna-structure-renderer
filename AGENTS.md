@@ -83,6 +83,12 @@ NGL, Mol*) or write WebGL for this.
   nothing.
 - The browser build is single-threaded: about 30 ms per full 800 x 600 frame. Native is 5 to 40 ms
   for anything up to a ribosome. Measure before promising smooth motion on a very large canvas.
+- Bad input is always an error with a message (`ValueError`, `Error`, `std::invalid_argument`),
+  never a crash: out-of-range settings, `nan`, damaged files, absurd sizes. The ranges are in
+  `docs/reference.md` under Limits. `core/tests/stress_test.cpp` makes random calls and damaged
+  files to keep it so; add an input there when one breaks.
+- A viewer holds about 170 MB while it draws at the default size. The browser frees it after 3
+  idle seconds; elsewhere call `release_buffers()` on viewers that are kept but not drawn.
 - Loading by PDB ID needs the network and exists only in Python and JavaScript.
 - Not built: surfaces, text labels in the image, base-pair or hydrogen-bond annotation, protein
   ribbons, writing a structure back to a file, mutating or building residues.
@@ -136,4 +142,7 @@ Rules:
 - Style: C++ `clang-format`, snake_case, trailing return types, Doxygen comments, functions of at
   most four parameters; Python `ruff format` and `ruff check`; update `README.md` and
   `docs/reference.md` in the same change as the API.
-- For a memory or crash bug, build with `-fsanitize=address,undefined` and run `ctest`.
+- For a memory or crash bug, build with `-fsanitize=address,undefined` and run `ctest`. For a long
+  hunt, `RNA_RENDER_STRESS_STEPS=14000 build/core/tests/stress_test core/tests/data` makes 84,000
+  random calls; `RNA_RENDER_STRESS_TRACE=1` prints each call, so the last line before a crash is
+  the cause.

@@ -6,6 +6,7 @@
 #include "rna_render/commands.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <optional>
 #include <stdexcept>
@@ -79,7 +80,9 @@ auto to_number(std::string_view text, const char* what) -> float {
     const std::string copy(text);
     char* end = nullptr;
     const float number = std::strtof(copy.c_str(), &end);
-    if (copy.empty() || end != copy.c_str() + copy.size()) {
+    const bool is_number = !copy.empty() && end == copy.c_str() + copy.size() &&
+                           std::isfinite(number);
+    if (!is_number) {
         throw std::invalid_argument("'" + copy + "' is not " + what);
     }
     return number;

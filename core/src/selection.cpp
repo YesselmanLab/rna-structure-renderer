@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <stdexcept>
 
@@ -179,7 +180,10 @@ auto parse_range(const std::string& word) -> std::pair<int, int> {
 auto parse_distance(const std::string& word) -> float {
     char* end = nullptr;
     const float distance = std::strtof(word.c_str(), &end);
-    if (end != word.c_str() + word.size() || distance < 0.0F) {
+    // "nan" and "inf" read as numbers; neither is a distance.
+    const bool is_distance = end == word.c_str() + word.size() &&
+                             std::isfinite(distance) && distance >= 0.0F;
+    if (!is_distance) {
         throw std::invalid_argument("selection: '" + word +
                                     "' is not a distance in angstroms");
     }
@@ -294,10 +298,48 @@ private:
         return words_[position_++];
     }
 
+    /**
+     * Adds a node, refusing an expression nested deeper than any person
+     * writes: evaluating one would use more stack than a browser gives.
+     */
     auto add_node(Node node) -> int {
+        const auto depth_below = [this](int child) {
+            return child >= 0 ? depths_[static_cast<std::size_t>(child)] : 0;
+        };
+        // A chain of the same `and` or `or` is evaluated in a loop, so its
+        // left side adds no depth.
+        const bool is_chain =
+            (node.kind == Kind::logical_and || node.kind == Kind::logical_or) &&
+            nodes_[static_cast<std::size_t>(node.left)].kind == node.kind;
+        const int depth = std::max(depth_below(node.left) + (is_chain ? 0 : 1),
+                                   depth_below(node.right) + 1);
+        if (depth > max_nesting) fail_too_nested();
+        depths_.push_back(depth);
         nodes_.push_back(std::move(node));
         return static_cast<int>(nodes_.size()) - 1;
     }
+
+    [[noreturn]] static void fail_too_nested() {
+        throw std::invalid_argument(
+            "selection: nested more than " + std::to_string(max_nesting) +
+            " deep; name a part with `select` and use the name");
+    }
+
+    /** Counts one level of parser recursion for as long as it lives. */
+    struct Nesting {
+        explicit Nesting(int& level) : level_(level) {
+            if (++level_ > max_nesting) {
+                --level_;
+                fail_too_nested();
+            }
+        }
+        ~Nesting() { --level_; }
+        Nesting(const Nesting&) = delete;
+        auto operator=(const Nesting&) -> Nesting& = delete;
+
+    private:
+        int& level_;
+    };
 
     auto add_operator(Kind kind, int left, int right) -> int {
         Node node;
@@ -308,6 +350,7 @@ private:
     }
 
     auto parse_selection() -> int {
+        const Nesting nesting(nesting_);
         const Kind kind = next_kind();
         const bool is_weak_prefix = kind == Kind::byres ||
                                     kind == Kind::bychain ||
@@ -365,6 +408,7 @@ private:
     }
 
     auto parse_unary() -> int {
+        const Nesting nesting(nesting_);
         if (next_kind() == Kind::logical_not) {
             ++position_;
             return add_operator(Kind::logical_not, parse_unary(), -1);
@@ -471,7 +515,11 @@ private:
     }
 
     std::vector<std::string> words_;
+    static constexpr int max_nesting = 200;
+
     std::vector<Node>& nodes_;
+    std::vector<int> depths_;  // of the tree under each node
+    int nesting_ = 0;
     std::size_t position_ = 0;
 };
 
@@ -543,10 +591,21 @@ private:
     template <class Combine>
     [[nodiscard]] auto combine(const Node& node, Combine combine_flags) const
         -> AtomMask {
-        AtomMask mask = mask_of(node.left);
-        const AtomMask right = mask_of(node.right);
-        for (std::size_t i = 0; i < mask.size(); ++i) {
-            mask[i] = combine_flags(mask[i] != 0, right[i] != 0) ? 1 : 0;
+        // "a or b or c ..." is a chain down the left side: it is walked
+        // in a loop, so a list of thousands of terms needs no deep stack.
+        std::vector<int> right_sides;
+        const Node* first = &node;
+        while (first->kind == node.kind) {
+            right_sides.push_back(first->right);
+            first = &nodes_[first->left];
+        }
+        AtomMask mask = mask_of(static_cast<int>(first - nodes_.data()));
+        for (auto side = right_sides.rbegin(); side != right_sides.rend();
+             ++side) {
+            const AtomMask right = mask_of(*side);
+            for (std::size_t i = 0; i < mask.size(); ++i) {
+                mask[i] = combine_flags(mask[i] != 0, right[i] != 0) ? 1 : 0;
+            }
         }
         return mask;
     }
@@ -573,6 +632,7 @@ private:
     /** Selects every atom whose group holds a selected atom. */
     static auto whole_groups(const AtomMask& mask,
                              const std::vector<int>& group) -> AtomMask {
+        if (group.empty()) return {};  // no atoms, as when all were removed
         const int group_count =
             *std::max_element(group.begin(), group.end()) + 1;
         std::vector<char> is_group_hit(static_cast<std::size_t>(group_count),

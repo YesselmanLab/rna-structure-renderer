@@ -456,6 +456,13 @@ class Viewer:
         """Set the image size in pixels, keeping every other setting and edit."""
         self._core.resize(width, height)
 
+    def release_buffers(self) -> None:
+        """Free the working memory of drawing (about 170 MB at 1200 x 900).
+
+        For a program that keeps many viewers; the next render takes it again.
+        """
+        self._core.release_buffers()
+
     def render(self, quality: Quality = "full") -> np.ndarray:
         """Render the current view.
 
@@ -484,6 +491,8 @@ def _structure_text_and_name(structure: str | Path) -> tuple[str, str]:
     is_text = isinstance(structure, str) and "\n" in structure
     if is_text:
         return str(structure), "structure"
+    if not str(structure).strip():
+        raise ValueError("the structure is empty: give a file path or file content")
     path = Path(structure)
     return path.read_text(), path.stem
 

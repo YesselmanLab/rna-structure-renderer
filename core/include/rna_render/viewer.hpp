@@ -185,6 +185,9 @@ public:
      */
     void resize(int width, int height);
 
+    /** Frees the working memory of drawing; see Renderer::release_buffers. */
+    void release_buffers();
+
     /**
      * Sets the number per residue that the "value" color scheme draws.
      *

@@ -150,6 +150,42 @@ struct ShapeKind {
 
 }  // namespace
 
+namespace {
+
+/**
+ * Rejects shapes too far away or too large to draw: a million angstroms is
+ * a thousand times the largest structure.
+ *
+ * @throws std::invalid_argument naming the limit.
+ */
+void check_sizes(const Shapes& shapes) {
+    constexpr float farthest = 1e6F;
+    const auto check = [](std::initializer_list<Vec3> points, float radius) {
+        bool is_drawable = radius >= 0.0F && radius <= farthest;
+        for (const Vec3 point : points) {
+            is_drawable = is_drawable && std::abs(point.x) <= farthest &&
+                          std::abs(point.y) <= farthest &&
+                          std::abs(point.z) <= farthest;
+        }
+        if (!is_drawable) {
+            fail_setting("shapes",
+                         "need coordinates within 1e6 of the origin and a "
+                         "radius between 0 and 1e6");
+        }
+    };
+    for (const Sphere& sphere : shapes.spheres) {
+        check({sphere.center}, sphere.radius);
+    }
+    for (const Cylinder& cylinder : shapes.cylinders) {
+        check({cylinder.start, cylinder.end}, cylinder.radius);
+    }
+    for (const Triangle& triangle : shapes.triangles) {
+        check({triangle.a, triangle.b, triangle.c}, 0.0F);
+    }
+}
+
+}  // namespace
+
 auto shapes_from_json(std::string_view json) -> Shapes {
     const std::array<ShapeKind, 4> kinds = {{
         {"spheres", {"center", "radius", "color", "tag"}, add_sphere},
@@ -173,6 +209,7 @@ auto shapes_from_json(std::string_view json) -> Shapes {
             kind.add(shapes, Entry(list->items[i], where, kind.keys));
         }
     }
+    check_sizes(shapes);
     return shapes;
 }
 

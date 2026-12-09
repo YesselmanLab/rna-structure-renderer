@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -179,9 +180,27 @@ auto Viewer::summary_json() const -> std::string {
            "]}";
 }
 
+namespace {
+
+/**
+ * Returns an atom by its index.
+ *
+ * @throws std::invalid_argument if there is no such atom.
+ */
+auto atom_at(const Structure& structure, int atom_index) -> const Atom& {
+    const auto count = static_cast<int>(structure.atoms.size());
+    if (atom_index < 0 || atom_index >= count) {
+        throw std::invalid_argument("there is no atom " +
+                                    std::to_string(atom_index) + ": " +
+                                    std::to_string(count) + " are loaded");
+    }
+    return structure.atoms[static_cast<std::size_t>(atom_index)];
+}
+
+}  // namespace
+
 auto Viewer::atom_label(int atom_index) const -> std::string {
-    const Atom& atom =
-        structure_.atoms.at(static_cast<std::size_t>(atom_index));
+    const Atom& atom = atom_at(structure_, atom_index);
     const Residue& residue = structure_.residues[atom.residue_index];
     const Chain& chain = structure_.chains[residue.chain_index];
     return structure_.objects[chain.object_index].name + "/" + chain.id + "/" +
@@ -190,8 +209,7 @@ auto Viewer::atom_label(int atom_index) const -> std::string {
 }
 
 auto Viewer::atom_json(int atom_index) const -> std::string {
-    const Atom& atom =
-        structure_.atoms.at(static_cast<std::size_t>(atom_index));
+    const Atom& atom = atom_at(structure_, atom_index);
     const Residue& residue = structure_.residues[atom.residue_index];
     const Chain& chain = structure_.chains[residue.chain_index];
     const Vec3 at = atom.position;

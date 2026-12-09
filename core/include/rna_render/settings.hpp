@@ -163,6 +163,16 @@ struct Settings {
 [[nodiscard]] auto settings_from_json(std::string_view json) -> Settings;
 
 /**
+ * Checks that every number of @p settings is in the range the renderer can
+ * draw: image sides 1 to 16384, supersample 1 to 4, sizes not negative and
+ * not absurd. The functions that read JSON call it; call it after changing
+ * a Settings by hand.
+ *
+ * @throws std::invalid_argument naming the setting and its range.
+ */
+void check_settings(const Settings& settings);
+
+/**
  * Changes the settings that @p json names and leaves the rest as they are.
  *
  * @throws std::invalid_argument as settings_from_json does; @p settings is

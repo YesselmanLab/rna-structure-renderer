@@ -40,6 +40,7 @@ public:
                     std::max(high.y, atom.position.y),
                     std::max(high.z, atom.position.z)};
         }
+        fit_cells_to(high, members.size());
         for (int axis = 0; axis < 3; ++axis) {
             size_[axis] = cell_coordinate(component(high, axis), axis) + 1;
         }
@@ -85,10 +86,40 @@ private:
     static auto component(Vec3 v, int axis) -> float {
         return axis == 0 ? v.x : (axis == 1 ? v.y : v.z);
     }
+    /**
+     * Enlarges the cells until the grid from low_ to @p high is no larger
+     * than the atoms warrant. Atoms far apart (two structures moved a long
+     * way from each other, a search distance of 0) would otherwise ask for
+     * more cells than memory holds. Larger cells only make a search visit
+     * more atoms; it still finds every neighbor.
+     */
+    void fit_cells_to(Vec3 high, std::size_t member_count) {
+        constexpr float smallest_cell = 0.01F;
+        constexpr double cells_per_member = 64.0;
+        constexpr double fewest_cells_allowed = 4096.0;
+        cell_size_ = std::max(cell_size_, smallest_cell);
+        const double allowed =
+            std::max(fewest_cells_allowed,
+                     cells_per_member * static_cast<double>(member_count));
+        const auto cell_count = [&] {
+            double count = 1.0;
+            for (int axis = 0; axis < 3; ++axis) {
+                const double extent =
+                    static_cast<double>(component(high, axis)) -
+                    static_cast<double>(component(low_, axis));
+                count *= std::floor(extent / cell_size_) + 1.0;
+            }
+            return count;
+        };
+        while (cell_count() > allowed) cell_size_ *= 2.0F;
+    }
     [[nodiscard]] auto cell_coordinate(float value, int axis) const -> int {
         // floor, not truncation: points may lie below the grid's low corner.
+        // Clamped so a point far outside the grid still converts to an int.
+        constexpr float farthest_cell = 1e9F;
         return static_cast<int>(
-            std::floor((value - component(low_, axis)) / cell_size_));
+            std::clamp(std::floor((value - component(low_, axis)) / cell_size_),
+                       -farthest_cell, farthest_cell));
     }
     /** Returns the first and last cell along @p axis within one cell of @p
      * value. */

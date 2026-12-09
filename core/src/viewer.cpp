@@ -22,7 +22,6 @@ namespace {
 
 // The selection a mouse click edits, as in PyMOL.
 constexpr const char* clicked_selection = "sele";
-constexpr int max_image_side = 16384;
 constexpr std::size_t max_undo_points = 30;
 
 /**
@@ -86,9 +85,13 @@ template <class IsTaken>
 auto free_name(std::string_view wanted, IsTaken is_taken) -> std::string {
     std::string base;
     for (const char c : wanted) {
+        // ASCII only: isalnum() accepts bytes past 127 in some locales,
+        // which would keep half of a UTF-8 character.
+        const bool is_ascii = static_cast<unsigned char>(c) < 0x80;
         const bool is_plain =
-            std::isalnum(static_cast<unsigned char>(c)) != 0 ||
-            std::string_view("_.-").find(c) != std::string_view::npos;
+            is_ascii &&
+            (std::isalnum(static_cast<unsigned char>(c)) != 0 ||
+             std::string_view("_.-").find(c) != std::string_view::npos);
         base.push_back(is_plain ? c : '_');
     }
     if (base.empty()) base = "structure";
@@ -278,15 +281,16 @@ void Viewer::apply_option(std::string_view key, std::string_view value,
 }
 
 void Viewer::resize(int width, int height) {
-    const auto is_valid_side = [](int side) {
-        return side >= 1 && side <= max_image_side;
-    };
-    if (!is_valid_side(width) || !is_valid_side(height)) {
-        throw std::invalid_argument(
-            "width and height must be between 1 and 16384");
-    }
-    settings_.width = width;
-    settings_.height = height;
+    Settings resized = settings_;
+    resized.width = width;
+    resized.height = height;
+    check_settings(resized);
+    settings_ = std::move(resized);
+}
+
+void Viewer::release_buffers() {
+    renderer_.release_buffers();
+    cell_renderer_.release_buffers();
 }
 
 void Viewer::set_residue_values(std::vector<float> values) {

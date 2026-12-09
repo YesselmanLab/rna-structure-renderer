@@ -24,6 +24,7 @@ target_link_options(rna_render_wasm PRIVATE
   -sEXPORT_NAME=createRnaStructureRenderer
   -sEXPORT_ES6=1
   -sALLOW_MEMORY_GROWTH=1
+  -sSTACK_SIZE=1048576
   -sSINGLE_FILE=1
   -sEXPORTED_RUNTIME_METHODS=getExceptionMessage,decrementExceptionRefcount
   -sENVIRONMENT=web,node

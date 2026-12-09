@@ -121,6 +121,37 @@ A style rule:
 A flat figure style: `{"lighting": {"ambient": 1, "diffuse": 0, "specular": 0}, "fog": 0,
 "ambient_occlusion": {"strength": 0}, "outline": {"width_pixels": 2}}`.
 
+### Limits
+
+Every number is checked when it is set, and a value outside its range is refused with a message
+that names the setting; the viewer keeps what it had.
+
+| what | range |
+|---|---|
+| `width`, `height` | 1 to 16384 |
+| `supersample` | 1 to 4 |
+| width x height x supersample² | at most 8192 x 8192 |
+| `field_of_view_degrees` | 1 to 120 |
+| `fog`, highlight `strength` | 0 to 1 |
+| outline and halo widths | 0 to 64 pixels |
+| sizes of a style (`stick_radius`, `ball_scale` ...) | 0 to 100 |
+| `tube_smoothness` | 1 to 32 |
+| coordinates, in files and in shapes | within 1e6 of the origin |
+| angles, distances and pixels of a turn, slide or move | finite, within 1e6 |
+| nesting of a selection (`(`, `not`, `byres` ...) | 200; a list joined by `or` or `and` may be any length |
+| nesting of a JSON document | 32 |
+
+`nan` and `inf` are never numbers. Text read from a file comes back in reports as ASCII: a byte
+past ASCII is `?`. An object name keeps letters, digits, `_`, `.` and `-`; anything else is `_`.
+
+### Memory
+
+Drawing keeps about 40 bytes per sample between frames: 170 MB at 1200 x 900 with supersample 2.
+In a browser the viewer frees it by itself after 3 seconds without a frame, so a page can hold
+dozens of viewers as long as they are not all drawing at once. In Python and C++ call
+`release_buffers()` on a viewer that is kept but not drawn; the next `render()` takes the memory
+again.
+
 ## JSON shapes
 
 **Summary** (`summary()` / `summary` / `summary_json()`):
@@ -297,6 +328,7 @@ Events, `viewer.on(type, handler)` returns a function that stops it:
 | `frame_count` · `frame` (get and set) | from 0 |
 | `resize(width, height)` | |
 | `render(quality="full")` | numpy `uint8`, height x width x 4; `"fast"` = one sample per pixel |
+| `release_buffers()` | frees the drawing memory, see Memory under Settings |
 | `save(path)` | PNG |
 | `save_movie(path, image_count=None, turn=0.0, frames_per_second=12.0)` | `.gif`/`.apng`/`.webp` (Pillow) or a folder of PNGs |
 

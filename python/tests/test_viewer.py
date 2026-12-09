@@ -213,3 +213,29 @@ def test_undo_box_selection_and_grid() -> None:
     assert len(viewer.atoms("sele and left")) == 0
     viewer.run("set layout, overlay")
     assert viewer.grid_cells == []
+
+
+def test_bad_input_is_a_value_error_never_a_crash() -> None:
+    viewer = Viewer(JUNCTION, settings={"width": 80, "height": 60}, name="junction")
+    nan = float("nan")
+    refused = [
+        lambda: Viewer(""),
+        lambda: setattr(viewer, "settings", {"width": 10**12}),
+        lambda: setattr(viewer, "settings", {"fog": nan}),
+        lambda: setattr(viewer, "settings", {"width": 16384, "height": 16384}),
+        lambda: viewer.zoom(nan),
+        lambda: setattr(viewer, "view", [nan] * 13),
+        lambda: viewer.shift_object("junction", right=nan),
+        lambda: viewer.atom_label(10**6),
+        lambda: viewer.run("select " + "(" * 20000 + "all" + ")" * 20000),
+        lambda: viewer.set_shapes(
+            "far", {"spheres": [{"center": [0, 0, 0], "radius": 1e30}]}
+        ),
+    ]
+    for call in refused:
+        with pytest.raises(ValueError):
+            call()
+    assert viewer.add(JUNCTION, name="modèle β") == "mod__le___"
+    assert viewer.remove("all") > 0
+    viewer.release_buffers()
+    assert viewer.render().shape == (60, 80, 4), "an empty viewer still draws"

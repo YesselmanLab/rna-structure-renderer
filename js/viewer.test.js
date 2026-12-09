@@ -195,6 +195,28 @@ test("edits undo, a box selects and the grid gives each structure a cell", async
   viewer.delete();
 });
 
+test("bad input is an Error with a message, never a crash", async () => {
+  const viewer = await createViewer();
+  viewer.loadStructure(junction);
+  viewer.setSettings({ width: 80, height: 60 });
+  const refused = [
+    () => viewer.zoom(NaN),
+    () => viewer.rotate(Infinity, 0),
+    () => viewer.setView([1, 2]),
+    () => viewer.setObjectPlacement("structure", [1, 2, 3]),
+    () => viewer.setSettings({ width: 16384, height: 16384, supersample: 4 }),
+    () => viewer.run(`select ${"(".repeat(20000)}all${")".repeat(20000)}`),
+    () => viewer.setSettings(JSON.parse("[".repeat(3000) + "]".repeat(3000))),
+    () => viewer.setShapes("far", { spheres: [{ center: [0, 0, 0], radius: 1e30 }] }),
+  ];
+  for (const call of refused) assert.throws(call, (error) => error.message.length > 10, String(call));
+  viewer.addStructure(junction, "modèle β");
+  assert.deepEqual(viewer.summary().objects.map((object) => object.name), ["structure", "mod__le___"]);
+  viewer.core.releaseBuffers();
+  assert.equal(viewer.render().rgba.length, 80 * 60 * 4, "it draws after all of that");
+  viewer.delete();
+});
+
 test("frame time", async () => {
   const viewer = await createViewer();
   viewer.loadStructure(junction);

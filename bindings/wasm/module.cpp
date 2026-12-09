@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -42,13 +43,22 @@ void set_residue_values(Viewer& viewer, const val& values) {
         emscripten::convertJSArrayToNumberVector<float>(values));
 }
 
-/** Copies a JavaScript array of numbers into a fixed-size one. */
+/**
+ * Copies a JavaScript array of numbers into a fixed-size one.
+ *
+ * @throws std::invalid_argument if it does not hold exactly Count numbers.
+ */
 template <std::size_t Count>
 auto numbers_from(const val& values) -> std::array<float, Count> {
     const std::vector<float> given =
         emscripten::convertJSArrayToNumberVector<float>(values);
+    if (given.size() != Count) {
+        throw std::invalid_argument("expected " + std::to_string(Count) +
+                                    " numbers, got " +
+                                    std::to_string(given.size()));
+    }
     std::array<float, Count> numbers{};
-    std::copy_n(given.begin(), std::min(given.size(), Count), numbers.begin());
+    std::copy_n(given.begin(), Count, numbers.begin());
     return numbers;
 }
 
@@ -119,6 +129,7 @@ EMSCRIPTEN_BINDINGS(rna_structure_renderer) {
                   }))
         .function("settingsJson", &Viewer::settings_json)
         .function("resize", &Viewer::resize)
+        .function("releaseBuffers", &Viewer::release_buffers)
         .function("setResidueValues", &set_residue_values)
         // Selecting and editing
         .function("run", optional_override([](Viewer& viewer, Text commands) {

@@ -135,16 +135,21 @@ auto Viewer::render_grid(RenderQuality quality) -> const Image& {
 }
 
 void Viewer::paste_cell(const Image& cell, Pixel corner) {
-    const std::size_t row_bytes = static_cast<std::size_t>(cell.width) * 4;
-    for (int row = 0; row < cell.height; ++row) {
-        const std::size_t from = static_cast<std::size_t>(row) * row_bytes;
+    // With more cells than pixels across or down, the last cells hang over
+    // the edge of the image: only the part inside is copied.
+    const int columns = std::min(cell.width, grid_image_.width - corner.column);
+    const int rows = std::min(cell.height, grid_image_.height - corner.row);
+    if (columns <= 0) return;
+    for (int row = 0; row < rows; ++row) {
+        const std::size_t from = static_cast<std::size_t>(row) *
+                                 static_cast<std::size_t>(cell.width) * 4;
         const std::size_t to =
             (static_cast<std::size_t>(corner.row + row) *
                  static_cast<std::size_t>(grid_image_.width) +
              static_cast<std::size_t>(corner.column)) *
             4;
         std::copy_n(cell.rgba.begin() + static_cast<std::ptrdiff_t>(from),
-                    row_bytes,
+                    static_cast<std::size_t>(columns) * 4,
                     grid_image_.rgba.begin() + static_cast<std::ptrdiff_t>(to));
     }
 }

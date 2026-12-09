@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <initializer_list>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -513,15 +514,106 @@ auto settings_from_json(std::string_view json) -> Settings {
     return settings;
 }
 
+namespace {
+
+/** A number of the settings with the range it must lie in. */
+struct Limit {
+    const char* name;
+    float value;
+    float low;
+    float high;
+};
+
+/** @throws std::invalid_argument for the first number out of its range. */
+void check_limits(std::initializer_list<Limit> limits) {
+    for (const Limit& limit : limits) {
+        const bool is_in_range =
+            limit.value >= limit.low && limit.value <= limit.high;
+        if (is_in_range) continue;
+        // snprintf, not a stream: streams add 100 kB to the browser build.
+        std::array<char, 160> message{};
+        std::snprintf(message.data(), message.size(),
+                      "setting '%s' must be between %g and %g, not %g",
+                      limit.name, static_cast<double>(limit.low),
+                      static_cast<double>(limit.high),
+                      static_cast<double>(limit.value));
+        throw std::invalid_argument(message.data());
+    }
+}
+
+/** Checks the sizes of one style rule; lengths are in angstroms. */
+void check_style(const Style& style) {
+    constexpr float max_length = 100.0F;
+    check_limits({
+        {"sphere_scale", style.sphere_scale, 0.0F, max_length},
+        {"ball_scale", style.ball_scale, 0.0F, max_length},
+        {"stick_radius", style.stick_radius, 0.0F, max_length},
+        {"tube_radius", style.tube_radius, 0.0F, max_length},
+        {"tube_smoothness", static_cast<float>(style.tube_smoothness), 1.0F,
+         32.0F},
+        {"base_radius", style.base_radius, 0.0F, max_length},
+    });
+}
+
+}  // namespace
+
+void check_settings(const Settings& settings) {
+    constexpr float max_image_side = 16384.0F;
+    constexpr float max_ring_pixels = 64.0F;
+    constexpr float any = 1e9F;
+    const Lighting& light = settings.lighting;
+    check_limits({
+        {"width", static_cast<float>(settings.width), 1.0F, max_image_side},
+        {"height", static_cast<float>(settings.height), 1.0F, max_image_side},
+        {"supersample", static_cast<float>(settings.supersample), 1.0F, 4.0F},
+        {"field_of_view_degrees", settings.field_of_view_degrees, 1.0F, 120.0F},
+        {"fog", settings.fog, 0.0F, 1.0F},
+        {"lighting.ambient", light.ambient, 0.0F, 10.0F},
+        {"lighting.diffuse", light.diffuse, 0.0F, 10.0F},
+        {"lighting.specular", light.specular, 0.0F, 10.0F},
+        {"lighting.shininess", light.shininess, 0.0F, 10000.0F},
+        {"outline.width_pixels", settings.outline.width_pixels, 0.0F,
+         max_ring_pixels},
+        {"outline.depth_step", settings.outline.depth_step, 0.0F, any},
+        {"ambient_occlusion.strength", settings.ambient_occlusion.strength,
+         0.0F, 10.0F},
+        {"ambient_occlusion.radius", settings.ambient_occlusion.radius, 0.0F,
+         1000.0F},
+        {"selection_highlight.strength", settings.selection_highlight.strength,
+         0.0F, 1.0F},
+        {"selection_highlight.halo_pixels",
+         settings.selection_highlight.halo_pixels, 0.0F, max_ring_pixels},
+        {"hover_highlight.strength", settings.hover_highlight.strength, 0.0F,
+         1.0F},
+        {"hover_highlight.halo_pixels", settings.hover_highlight.halo_pixels,
+         0.0F, max_ring_pixels},
+        {"palette.value_min", settings.palette.value_min, -any, any},
+        {"palette.value_max", settings.palette.value_max, -any, any},
+    });
+    // Each sample takes about 40 bytes while an image is drawn.
+    constexpr double max_samples = 8192.0 * 8192.0;
+    const double samples = static_cast<double>(settings.width) *
+                           settings.height * settings.supersample *
+                           settings.supersample;
+    if (samples > max_samples) {
+        throw std::invalid_argument(
+            "the image is too large: width x height x supersample x "
+            "supersample may be 8192 x 8192 at most");
+    }
+    for (const Style& style : settings.styles) check_style(style);
+}
+
 void update_settings_from_json(Settings& settings, std::string_view json) {
     Settings updated = settings;  // so a bad key leaves the settings untouched
     read_json(JsonParser(json).parse_document(), updated, "");
+    check_settings(updated);
     settings = std::move(updated);
 }
 
 void update_style_from_json(Style& style, std::string_view json) {
     Style updated = style;
     read_json(JsonParser(json).parse_document(), updated, "");
+    check_style(updated);
     style = std::move(updated);
 }
 

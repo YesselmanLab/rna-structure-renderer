@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <stdexcept>
+#include <string>
 
 #include "rna_render/viewer.hpp"
 
@@ -106,6 +108,21 @@ auto as_rotation(const Mat3& product) -> Mat3 {
     return matrix_of_rows(x, y, cross(x, y));
 }
 
+/**
+ * Rejects numbers a view or a placement cannot hold: nan, infinity, and
+ * anything past a million (angstroms, degrees or pixels).
+ *
+ * @throws std::invalid_argument naming @p what.
+ */
+void check_numbers(std::initializer_list<float> numbers, const char* what) {
+    constexpr float largest = 1e6F;
+    for (const float number : numbers) {
+        if (std::abs(number) <= largest) continue;
+        throw std::invalid_argument(std::string(what) +
+                                    " must be finite numbers within 1e6");
+    }
+}
+
 }  // namespace
 
 /*===========================================================================
@@ -122,6 +139,7 @@ auto Viewer::angstroms_per_pixel() const -> float {
 }
 
 void Viewer::rotate(float degrees_x, float degrees_y, float degrees_z) {
+    check_numbers({degrees_x, degrees_y, degrees_z}, "the angles of a turn");
     fit_view_if_unset();
     camera_.rotation = as_rotation(turn_by({degrees_x, degrees_y, degrees_z}) *
                                    camera_.rotation);
@@ -133,13 +151,15 @@ void Viewer::zoom(float factor) {
     }
     fit_view_if_unset();
     if (is_grid()) {
-        grid_zoom_ *= factor;
+        grid_zoom_ = std::clamp(grid_zoom_ * factor, 1e-4F, 1e4F);
         return;
     }
-    camera_.view_radius /= factor;
+    camera_.view_radius = std::clamp(camera_.view_radius / factor,
+                                     min_view_radius, max_view_radius);
 }
 
 void Viewer::pan(float pixels_right, float pixels_down) {
+    check_numbers({pixels_right, pixels_down}, "the pixels of a slide");
     fit_view_if_unset();
     const float scale = angstroms_per_pixel();
     const Vec3 shift_in_view = {-pixels_right * scale, pixels_down * scale,
@@ -196,6 +216,14 @@ auto Viewer::view() -> std::array<float, 13> {
 }
 
 void Viewer::set_view(const std::array<float, 13>& values) {
+    const bool is_finite =
+        std::all_of(values.begin(), values.end(),
+                    [](float value) { return std::isfinite(value); });
+    if (!is_finite || values[12] < min_view_radius ||
+        values[12] > max_view_radius) {
+        throw std::invalid_argument(
+            "a view is 13 finite numbers, the last between 0.01 and 1e6");
+    }
     fit_view_if_unset();
     std::copy_n(values.begin(), 9, camera_.rotation.m.begin());
     camera_.center = {values[9], values[10], values[11]};
@@ -228,6 +256,9 @@ auto Viewer::object_placement(std::string_view name) const -> PlacementNumbers {
 void Viewer::set_object_placement(std::string_view name,
                                   const PlacementNumbers& placement) {
     Placement& target = object_named(name).placement;
+    for (const float number : placement) {
+        check_numbers({number}, "the 12 numbers of a placement");
+    }
     for (int row = 0; row < 3; ++row) {
         std::copy_n(placement.begin() + row * 4, 3,
                     target.rotation.m.begin() + row * 3);
@@ -237,6 +268,8 @@ void Viewer::set_object_placement(std::string_view name,
 }
 
 void Viewer::shift_object(std::string_view name, Vec3 screen_offset) {
+    check_numbers({screen_offset.x, screen_offset.y, screen_offset.z},
+                  "the distances of a move");
     Placement& placement = object_named(name).placement;
     fit_view_if_unset();
     placement.translation =
@@ -246,12 +279,14 @@ void Viewer::shift_object(std::string_view name, Vec3 screen_offset) {
 
 void Viewer::move_object(std::string_view name, float pixels_right,
                          float pixels_down) {
+    check_numbers({pixels_right, pixels_down}, "the pixels of a move");
     fit_view_if_unset();
     const float scale = angstroms_per_pixel();
     shift_object(name, {pixels_right * scale, -pixels_down * scale, 0.0F});
 }
 
 void Viewer::turn_object(std::string_view name, Vec3 degrees) {
+    check_numbers({degrees.x, degrees.y, degrees.z}, "the angles of a turn");
     Object& object = object_named(name);
     fit_view_if_unset();
     // The mean position turns with the atoms, so it stays where it is and

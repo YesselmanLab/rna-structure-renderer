@@ -9,6 +9,7 @@
 #include <array>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <limits>
 #include <numeric>
@@ -88,7 +89,14 @@ auto to_float(std::string_view text) -> float {
     std::array<char, 32> buffer{};
     const std::size_t size = std::min(text.size(), buffer.size() - 1);
     std::copy_n(text.begin(), size, buffer.begin());
-    return std::strtof(buffer.data(), nullptr);
+    const float value = std::strtof(buffer.data(), nullptr);
+    // A million angstroms is a thousand times the largest structure.
+    constexpr float farthest = 1e6F;
+    if (!(std::abs(value) <= farthest)) {
+        throw std::invalid_argument("structure: '" + std::string(text) +
+                                    "' is not a coordinate");
+    }
+    return value;
 }
 
 auto to_int(std::string_view text) -> int {
