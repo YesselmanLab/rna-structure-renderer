@@ -41,10 +41,10 @@ function overlay(canvas, style) {
 
 /** Stretches the selection box from where a press began to the pointer. */
 function stretchBox(box, press, event) {
-  box.style.left = `${Math.min(press.x, event.clientX)}px`;
-  box.style.top = `${Math.min(press.y, event.clientY)}px`;
-  box.style.width = `${Math.abs(event.clientX - press.x)}px`;
-  box.style.height = `${Math.abs(event.clientY - press.y)}px`;
+  box.style.left = `${Math.min(press.clientX, event.clientX)}px`;
+  box.style.top = `${Math.min(press.clientY, event.clientY)}px`;
+  box.style.width = `${Math.abs(event.clientX - press.clientX)}px`;
+  box.style.height = `${Math.abs(event.clientY - press.clientY)}px`;
   box.hidden = false;
 }
 
@@ -145,15 +145,16 @@ export function attachControls(viewer, canvas, { tooltip }) {
     const object = movesObject ? viewer.pickAt(...viewer.pixelUnder(event)).object ?? null : null;
     // Shift-drag on the view draws a selection box, as in PyMOL.
     const isBox = object === null && event.shiftKey && event.button === 0;
-    press = { x: event.clientX, y: event.clientY, clientX: event.clientX, clientY: event.clientY,
-              object, isBox, hasMoved: false };
+    // clientX and clientY as an event has them, so pixelUnder() takes a press too.
+    press = { clientX: event.clientX, clientY: event.clientY, object, isBox, hasMoved: false };
   });
   listen("pointerup", (event) => {
     const released = press;
     press = null;
     box.hidden = true;
     if (released === null || event.button !== 0) return;
-    const isClick = Math.hypot(event.clientX - released.x, event.clientY - released.y) < CLICK_SLOP_PIXELS;
+    const isClick = Math.hypot(event.clientX - released.clientX, event.clientY - released.clientY) <
+      CLICK_SLOP_PIXELS;
     const pixel = viewer.pixelUnder(event);
     if (isClick) {
       const info = viewer.pickAt(...pixel);

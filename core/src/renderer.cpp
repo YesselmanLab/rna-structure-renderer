@@ -802,6 +802,39 @@ auto Renderer::pick(const Scene& scene, const Camera& camera,
         .atom_at(scene, pixel.column * settings.supersample + middle);
 }
 
+namespace {
+
+/**
+ * Returns the depths fog fades between: the front and back of the scene.
+ * The background sits just behind the scene, far enough that the rearmost
+ * shapes still get an outline against it.
+ */
+auto depth_range_of(const Scene& scene, const Camera& camera,
+                    const Settings& settings) -> DepthRange {
+    const float middle = (camera.rotation * (scene.center - camera.center)).z;
+    DepthRange range = {middle + scene.radius, middle - scene.radius, 0.0F};
+    range.background = range.back - 2.0F * settings.outline.depth_step;
+    return range;
+}
+
+/** Converts a width in image pixels to whole samples. */
+auto samples_across(float pixels, const Settings& settings) -> int {
+    return static_cast<int>(
+        std::lround(pixels * static_cast<float>(settings.supersample)));
+}
+
+/** Calls work(index) for every sample of a band of rows. */
+template <class Work>
+void for_samples_of(RowBand band, int width, Work work) {
+    const std::size_t end = static_cast<std::size_t>(band.end) * width;
+    for (std::size_t i = static_cast<std::size_t>(band.first) * width; i < end;
+         ++i) {
+        work(i);
+    }
+}
+
+}  // namespace
+
 auto Renderer::render(const Scene& scene, const Camera& camera,
                       const Settings& settings) -> const Image& {
     check_image_size(settings);
@@ -809,24 +842,18 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
     const GridSize size = {grid.width(), grid.height()};
     const auto sample_count =
         static_cast<std::size_t>(size.width) * size.height;
+    const DepthRange range = depth_range_of(scene, camera, settings);
 
-    // Fog fades from the front of the scene to its back. The background sits
-    // just behind the scene, far enough that the rearmost shapes still get
-    // an outline against it.
-    const float middle = (camera.rotation * (scene.center - camera.center)).z;
-    DepthRange range = {middle + scene.radius, middle - scene.radius, 0.0F};
-    range.background = range.back - 2.0F * settings.outline.depth_step;
-
+    // 1. Cast every shape into the samples; give the background a depth.
     depth_.resize(sample_count);
     for_row_bands(size.height, [&](RowBand band) {
         grid.clipped_to(band).draw(scene);
-        const std::size_t end = static_cast<std::size_t>(band.end) * size.width;
-        for (std::size_t i = static_cast<std::size_t>(band.first) * size.width;
-             i < end; ++i) {
+        for_samples_of(band, size.width, [&](std::size_t i) {
             depth_[i] = std::max(samples_[i].depth, range.background);
-        }
+        });
     });
 
+    // 2. Filter the depths: a blur for occlusion, a maximum for outlines.
     const DepthFilter filter(size, scratch_);
     const AmbientOcclusion& occlusion = settings.ambient_occlusion;
     const bool has_occlusion =
@@ -840,25 +867,23 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
         filter.box_average(nearest_, blurred_, radius);
     }
     const int outline_width =
-        static_cast<int>(std::lround(settings.outline.width_pixels *
-                                     static_cast<float>(settings.supersample)));
+        samples_across(settings.outline.width_pixels, settings);
     const bool has_outline = outline_width > 0;
     if (has_outline) filter.window_maximum(depth_, nearest_, outline_width);
 
+    // 3. Spread the marks of selected and hovered atoms into rings.
     const bool has_marks = !scene.atom_marks.empty();
     if (has_marks) {
         const MarkHalo halo(size, halo_, halo_scratch_);
-        const auto radius_of = [&settings](const Highlight& highlight) {
-            return static_cast<int>(
-                std::lround(highlight.halo_pixels *
-                            static_cast<float>(settings.supersample)));
-        };
-        halo.spread(samples_,
-                    {mark_selected, radius_of(settings.selection_highlight)});
-        halo.spread(samples_,
-                    {mark_hovered, radius_of(settings.hover_highlight)});
+        const Highlight& selected = settings.selection_highlight;
+        const Highlight& hovered = settings.hover_highlight;
+        halo.spread(samples_, {mark_selected,
+                               samples_across(selected.halo_pixels, settings)});
+        halo.spread(samples_, {mark_hovered,
+                               samples_across(hovered.halo_pixels, settings)});
     }
 
+    // 4. Shade every sample, then average samples into pixels.
     const Light light(settings.lighting);
     const SampleShader shader = {settings,
                                  light,
@@ -870,13 +895,9 @@ auto Renderer::render(const Scene& scene, const Camera& camera,
                                  has_marks ? &halo_ : nullptr};
     shaded_.resize(sample_count);
     for_row_bands(size.height, [&](RowBand band) {
-        const std::size_t end = static_cast<std::size_t>(band.end) * size.width;
-        for (std::size_t i = static_cast<std::size_t>(band.first) * size.width;
-             i < end; ++i) {
-            shaded_[i] = shader.color(i);
-        }
+        for_samples_of(band, size.width,
+                       [&](std::size_t i) { shaded_[i] = shader.color(i); });
     });
-
     image_.width = settings.width;
     image_.height = settings.height;
     image_.rgba.resize(static_cast<std::size_t>(image_.width) * image_.height *
