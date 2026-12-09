@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>rna-structure-renderer: one tag</title>
+<style>body { margin: 24px; font: 14px system-ui, sans-serif; }</style>
+
+<h1>The viewer as one tag</h1>
+<p>Two structures side by side, with the object list. Nothing but this page's two tags.</p>
+
+<script type="module" src="../js/element.js"></script>
+<rna-structure-viewer id="view" panel layout="grid"
+  src="../core/tests/data/two-way-junction.pdb" pdb-id="1y26"
+  commands="disable solvent; color position, two-way-junction"
+  style="height: 480px; border: 1px solid #ccc"></rna-structure-viewer>
+</html>

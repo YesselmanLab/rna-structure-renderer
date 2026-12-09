@@ -8,18 +8,54 @@ name used here is listed in [reference.md](reference.md).
 
 ### Get the files
 
-Three files, no build step, no network at run time (the WebAssembly is embedded in the third):
+Five small files, no build step, no network at run time (the WebAssembly is embedded in the last):
 
 ```bash
 mkdir -p vendor/rna-structure-renderer
-cp ~/local/code/cpp/rna-structure-renderer/js/{index.js,panel.js,rna_structure_renderer.js} vendor/rna-structure-renderer/
+cp ~/local/code/cpp/rna-structure-renderer/js/{index,controls,panel,element,rna_structure_renderer}.js vendor/rna-structure-renderer/
 git -C ~/local/code/cpp/rna-structure-renderer rev-parse --short HEAD > vendor/rna-structure-renderer/SOURCE_COMMIT
 ```
 
-`panel.js` is optional (the object list). The files are ES modules: serve the page over http(s),
-not `file://`.
+| file | holds | needed |
+|---|---|---|
+| `index.js` | `createViewer`, the `CanvasViewer` class: the whole API | always |
+| `controls.js` | the mouse and keys | always (index.js imports it) |
+| `rna_structure_renderer.js` | the C++ core as WebAssembly | always |
+| `panel.js` | the list of objects and chains | for `createPanel` or the tag |
+| `element.js` | the `<rna-structure-viewer>` tag | for the tag |
 
-### The smallest page
+The files are ES modules: serve the page over http(s), not `file://`.
+
+### The smallest page: one tag
+
+```html
+<script type="module" src="vendor/rna-structure-renderer/element.js"></script>
+<rna-structure-viewer src="riboswitch.cif" style="height: 480px"></rna-structure-viewer>
+```
+
+Everything else is attributes, all optional:
+
+```html
+<rna-structure-viewer panel layout="grid"
+  src="model-1.pdb model-2.pdb" pdb-id="1y26"
+  settings='{"background": "#00000000"}'
+  commands="disable solvent; as cartoon; color position"
+  style="height: 480px"></rna-structure-viewer>
+```
+
+`src` and `pdb-id` take several, separated by spaces; each becomes an object named after its file
+or ID. `panel` shows the object list; `layout="grid"` gives each structure a cell. Changing an
+attribute later applies it. For anything the attributes do not cover, take the viewer and use the
+full API:
+
+```js
+const viewer = await document.querySelector("rna-structure-viewer").ready;
+viewer.on("click", (label, info) => console.log(info));
+```
+
+[examples/element.html](../examples/element.html) is this, working.
+
+### From a script, on your own canvas
 
 ```html
 <canvas id="view" style="width: 100%; height: 480px"></canvas>

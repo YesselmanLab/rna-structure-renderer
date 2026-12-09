@@ -178,6 +178,22 @@ image pixels; `[]` in the overlay layout.
 | `rcsbUrl(pdbId)` · `objectNameOf(fileName)` | the RCSB mmCIF URL; `"models/1y26.cif"` gives `"1y26"` |
 | `createPanel(viewer, container)` from `./panel.js` | the object list; returns `{refresh, remove}`; CSS variable `--rsr-accent` sets its color |
 
+The tag, after `<script type="module" src="element.js">`:
+`<rna-structure-viewer src pdb-id settings commands layout panel>`.
+
+| attribute | |
+|---|---|
+| `src` | URLs of PDB or mmCIF files, separated by spaces; each an object named after its file |
+| `pdb-id` | PDB IDs fetched from RCSB, separated by spaces |
+| `settings` | JSON settings |
+| `commands` | commands run after loading |
+| `layout` | `overlay` or `grid` |
+| `panel` | present = show the object list |
+
+`element.viewer` is the `CanvasViewer` (null until loaded); `await element.ready` gives it; the
+element fires `ready` after each load and `error` (message in `event.detail`) when one fails. It
+is a block 400 px high unless styled.
+
 `CanvasViewer` methods. Those that change something redraw the canvas themselves.
 
 | structures | |

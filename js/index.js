@@ -32,6 +32,7 @@
  * color, zoom and delete.
  */
 
+import { attachControls } from "./controls.js";
 import createRnaStructureRenderer from "./rna_structure_renderer.js";
 
 /** @type {Promise<object> | null} */
@@ -60,21 +61,13 @@ export async function defaultSettings() {
 const MOVING_FRAME_BUDGET_MS = 34;
 // This long after the last movement, a full-quality frame replaces a lesser one.
 const FULL_QUALITY_DELAY_MS = 120;
-const DEGREES_PER_PIXEL = 0.5;
-const ZOOM_PER_WHEEL_PIXEL = 0.0015;
-// A press that moves less than this many CSS pixels before release is a click.
-const CLICK_SLOP_PIXELS = 4;
 // A still frame takes at most this many samples (pixels times supersample
 // squared); a canvas beyond that is drawn with one sample per pixel, which
 // on the dense screens that have so many pixels is already sharp.
 const STILL_SAMPLE_BUDGET = 6_000_000;
-const BOX_STYLE = "position:fixed;z-index:999;pointer-events:none;border:1px solid #e0e;" +
-  "background:#e0e2";
 const CELL_NAME_STYLE = "position:fixed;z-index:998;pointer-events:none;padding:3px 8px;" +
   "font:12px system-ui,sans-serif;color:#555;white-space:nowrap;overflow:hidden;" +
   "text-overflow:ellipsis;box-sizing:border-box;border-left:1px solid #8883;border-top:1px solid #8883";
-const TOOLTIP_STYLE = "position:fixed;z-index:1000;pointer-events:none;padding:2px 7px;" +
-  "border-radius:4px;background:#222d;color:#fff;font:12px system-ui,sans-serif;white-space:nowrap";
 
 /**
  * @param {string} pdbId Four characters ("1y26") or the long form "pdb_00001y26".
@@ -92,12 +85,6 @@ export function rcsbUrl(pdbId) {
 /** @returns {string} An object name for a file: "models/1y26.cif" gives "1y26". */
 export function objectNameOf(fileName) {
   return fileName.split(/[\\/]/).pop().replace(/\.(pdb|cif|mmcif|ent)$/i, "");
-}
-
-/** @returns {string} What a tooltip says about the atom the pointer is on. */
-function describeAtom(info) {
-  const chain = info.chain === "" ? "" : ` · chain ${info.chain}`;
-  return `${info.residue_name} ${info.residue_number}${chain} · ${info.object} · ${info.atom_name}`;
 }
 
 /**
@@ -134,25 +121,15 @@ export class CanvasViewer {
     this.wantedQuality = null; // of the frame waiting for the next animation frame
     this.fullQualityTimer = null;
     this.playTimer = null;
-    this.hoverRequest = null;
-    this.hoverJson = "";
-    this.tooltip = null;
-    this.selectionBox = null; // the rectangle of a shift-drag
+    this.controls = null; // the mouse and keys, see controls.js
     this.cellNames = []; // the names over the cells of the grid
     this.cellsJson = "[]";
     // How long the last frame of each kind took: what a moving frame can afford.
     this.frameMs = { full: 0, fast: 0 };
-    this.mouseListeners = new AbortController(); // delete() detaches them
     this.readSize();
     if (canvas === null) return;
     this.context = canvas.getContext("2d");
-    if (tooltip) {
-      this.tooltip = canvas.ownerDocument.createElement("div");
-      this.tooltip.style.cssText = TOOLTIP_STYLE;
-      this.tooltip.hidden = true;
-      canvas.ownerDocument.body.append(this.tooltip);
-    }
-    this.listenToMouse(canvas);
+    this.controls = attachControls(this, canvas, { tooltip });
     if (autoResize) this.followCanvasSize(maxPixelRatio);
   }
 
@@ -484,8 +461,7 @@ export class CanvasViewer {
   /** Removes the pointer's mark. */
   clearHover() {
     this.core.clearHover();
-    this.hoverJson = "";
-    if (this.tooltip !== null) this.tooltip.hidden = true;
+    this.controls?.forgetHover();
     this.drawMoving();
   }
 
@@ -777,9 +753,7 @@ export class CanvasViewer {
     clearTimeout(this.fullQualityTimer);
     clearInterval(this.playTimer);
     this.sizeObserver?.disconnect();
-    this.mouseListeners.abort();
-    this.tooltip?.remove();
-    this.selectionBox?.remove();
+    this.controls?.detach();
     for (const made of this.cellNames) made.remove();
     this.canvas = null; // frames still waiting are dropped
     this.core.delete();
@@ -807,130 +781,6 @@ export class CanvasViewer {
     const box = this.canvas.getBoundingClientRect();
     return [Math.floor((event.clientX - box.left) * this.width / box.width),
             Math.floor((event.clientY - box.top) * this.height / box.height)];
-  }
-
-  listenToMouse(canvas) {
-    // Image pixels per CSS pixel, so a drag moves things with the cursor.
-    const scale = () => this.width / canvas.getBoundingClientRect().width;
-    let press = null;
-    const listen = (type, handler, options = {}) =>
-      canvas.addEventListener(type, handler, { ...options, signal: this.mouseListeners.signal });
-    listen("pointerdown", (event) => {
-      canvas.setPointerCapture(event.pointerId);
-      if (this.tooltip !== null) this.tooltip.hidden = true;
-      this.hoverJson = "";
-      const movesObject = this.mouseMode === "move" || event.altKey;
-      const object = movesObject ? this.pickAt(...this.pixelUnder(event)).object ?? null : null;
-      // Shift-drag on the view draws a selection box, as in PyMOL.
-      const isBox = object === null && event.shiftKey && event.button === 0;
-      press = { x: event.clientX, y: event.clientY, object, isBox, hasMoved: false };
-      canvas.focus({ preventScroll: true });
-    });
-    listen("pointerup", (event) => {
-      const isClick = press !== null && event.button === 0 &&
-        Math.hypot(event.clientX - press.x, event.clientY - press.y) < CLICK_SLOP_PIXELS;
-      const released = press;
-      press = null;
-      if (this.selectionBox !== null) this.selectionBox.hidden = true;
-      if (released?.isBox && !isClick) {
-        this.selectBox(...this.pixelUnder({ clientX: released.x, clientY: released.y }), ...this.pixelUnder(event));
-        return;
-      }
-      if (!isClick) return;
-      const pixel = this.pixelUnder(event);
-      const info = this.pickAt(...pixel);
-      this.emit("click", this.click(...pixel), info);
-    });
-    listen("pointermove", (event) => {
-      if (event.buttons === 0 || press === null) {
-        this.hoverSoon(event);
-        return;
-      }
-      const right = event.movementX * scale();
-      const down = event.movementY * scale();
-      const turnX = event.movementY * DEGREES_PER_PIXEL;
-      const turnY = event.movementX * DEGREES_PER_PIXEL;
-      if (press.isBox) {
-        this.showSelectionBox(press, event);
-        return;
-      }
-      const isSlide = event.shiftKey || event.ctrlKey || event.buttons === 2;
-      if (press.object !== null && !press.hasMoved) this.saveUndoPoint(); // one step per drag
-      press.hasMoved = true;
-      if (press.object === null) {
-        if (isSlide) this.pan(right, down); else this.rotate(turnX, turnY);
-        return;
-      }
-      if (isSlide) this.moveObject(press.object, right, down); else this.turnObject(press.object, turnX, turnY);
-      this.emit("move", press.object);
-    });
-    listen("pointerleave", () => {
-      if (press === null) this.clearHover();
-    });
-    listen("wheel", (event) => {
-      event.preventDefault();
-      this.zoom(Math.exp(-event.deltaY * ZOOM_PER_WHEEL_PIXEL));
-    }, { passive: false });
-    listen("dblclick", () => this.resetView());
-    if (canvas.tabIndex < 0) canvas.tabIndex = 0; // so it can take the keys below
-    canvas.style.outline = "none";
-    listen("keydown", (event) => {
-      const key = event.key.toLowerCase();
-      const isCommand = event.metaKey || event.ctrlKey;
-      if (isCommand && key === "z") {
-        event.preventDefault();
-        if (event.shiftKey) this.redo(); else this.undo();
-      } else if (isCommand && key === "y") {
-        event.preventDefault();
-        this.redo();
-      } else if (!isCommand && key === "g") {
-        this.setLayout(this.layout === "grid" ? "overlay" : "grid");
-      }
-    });
-    listen("contextmenu", (event) => event.preventDefault());
-  }
-
-  /** Draws the rectangle of a shift-drag from where it began to the pointer. */
-  showSelectionBox(press, event) {
-    if (this.selectionBox === null) {
-      this.selectionBox = this.canvas.ownerDocument.createElement("div");
-      this.selectionBox.style.cssText = BOX_STYLE;
-      this.canvas.ownerDocument.body.append(this.selectionBox);
-    }
-    const style = this.selectionBox.style;
-    style.left = `${Math.min(press.x, event.clientX)}px`;
-    style.top = `${Math.min(press.y, event.clientY)}px`;
-    style.width = `${Math.abs(event.clientX - press.x)}px`;
-    style.height = `${Math.abs(event.clientY - press.y)}px`;
-    this.selectionBox.hidden = false;
-  }
-
-  /** Looks at what the pointer is on, at most once per painted frame. */
-  hoverSoon(event) {
-    this.pointer = event;
-    if (this.tooltip !== null) {
-      this.tooltip.style.left = `${event.clientX + 14}px`;
-      this.tooltip.style.top = `${event.clientY + 14}px`;
-    }
-    if (this.hoverRequest !== null) return;
-    this.hoverRequest = requestAnimationFrame(() => {
-      this.hoverRequest = null;
-      if (this.canvas !== null) this.hoverUnderPointer();
-    });
-  }
-
-  hoverUnderPointer() {
-    const pixel = this.pixelUnder(this.pointer);
-    if (this.core.hover(...pixel)) this.drawMoving();
-    const json = this.core.pickJson(...pixel);
-    if (json === this.hoverJson) return;
-    this.hoverJson = json;
-    const info = JSON.parse(json);
-    if (this.tooltip !== null) {
-      this.tooltip.hidden = info.kind !== "atom";
-      if (info.kind === "atom") this.tooltip.textContent = describeAtom(info);
-    }
-    this.emit("hover", info.kind === "none" ? null : info);
   }
 }
 

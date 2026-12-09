@@ -50,7 +50,14 @@ viewer.color("orange", f"{name} and not backbone")
 viewer.disable("1y26 and solvent")  # hidden until enable()
 ```
 
-JavaScript (`./js/build.sh` writes `js/rna_structure_renderer.js`):
+In a web page, one tag (`examples/element.html`):
+
+```html
+<script type="module" src="js/element.js"></script>
+<rna-structure-viewer pdb-id="1y26" panel style="height: 480px"></rna-structure-viewer>
+```
+
+JavaScript, for full control (`./js/build.sh` rebuilds `js/rna_structure_renderer.js`):
 
 ```js
 import { createViewer } from "./js/index.js";

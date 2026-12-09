@@ -9,6 +9,7 @@ Guide for coding agents (and people) who **use** rna-structure-renderer from ano
 | put it in another project (web page, Python, C++, command line) | [docs/using-in-another-project.md](docs/using-in-another-project.md) |
 | look up a method, command, selection word, setting or JSON shape | [docs/reference.md](docs/reference.md) |
 | see every feature working in one page | [examples/viewer.html](examples/viewer.html) |
+| see the smallest possible use | [examples/element.html](examples/element.html) |
 
 ## What it is, in five lines
 
@@ -32,9 +33,11 @@ NGL, Mol*) or write WebGL for this.
 
 - Before using it, read its `AGENTS.md`, then `docs/using-in-another-project.md` and
   `docs/reference.md`. Do not guess method names: they are all listed there.
-- Web: vendor `js/index.js`, `js/panel.js` and `js/rna_structure_renderer.js` (copy the three
-  files, note the source commit) and `import { createViewer } from "./index.js"`. No network and
-  no build step are needed at run time.
+- Web: vendor the five files `js/{index,controls,panel,element,rna_structure_renderer}.js` (copy
+  them, note the source commit). Simplest use is the tag
+  `<rna-structure-viewer src="model.pdb" panel style="height: 480px">` after
+  `<script type="module" src=".../element.js">`; for full control
+  `import { createViewer } from "./index.js"`. No network and no build step at run time.
 - Python: `pip install <path or git URL>`; `from rna_structure_renderer import Viewer`.
 - It loads PDB or mmCIF **text** only. Anything else must be written as PDB text first.
 - Drive it with PyMOL-style commands (`viewer.run("as sticks, resi 5-9; color red, chain A")`)
@@ -96,7 +99,10 @@ Layout:
 | `core/tests/` | one test program per module; `check.hpp` has `CHECK`, `CHECK_EQUAL`, `testing::rejects` |
 | `bindings/python/module.cpp`, `bindings/wasm/module.cpp` | thin: they only convert types |
 | `python/rna_structure_renderer/__init__.py` | the Python layer (files, numpy, movies, fetch) |
-| `js/index.js`, `js/panel.js` | the JavaScript layer (canvas, mouse, events) and the object list |
+| `js/index.js` | the JavaScript API: `CanvasViewer` (structures, editing, drawing, events) |
+| `js/controls.js` | the mouse and keys of a `CanvasViewer`; the bindings are listed at its top |
+| `js/panel.js` | the list of objects and chains |
+| `js/element.js` | the `<rna-structure-viewer>` tag: attributes to viewer calls |
 | `js/rna_structure_renderer.js` | **built** WebAssembly module, committed so users need no Emscripten |
 | `examples/viewer.html` | the demo page |
 

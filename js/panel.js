@@ -167,11 +167,14 @@ function selectionRows(viewer, name, atoms) {
  */
 export function createPanel(viewer, container) {
   const page = container.ownerDocument;
-  if (page.getElementById("rsr-panel-style") === null) {
+  // Inside a shadow root the page's style sheets do not reach the panel.
+  const root = container.getRootNode();
+  const styleHome = root === page ? page.head : root;
+  if (styleHome.querySelector("#rsr-panel-style") === null) {
     const style = page.createElement("style");
     style.id = "rsr-panel-style";
     style.textContent = STYLE;
-    page.head.append(style);
+    styleHome.append(style);
   }
   container.classList.add("rsr-panel");
   const refresh = () => {
