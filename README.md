@@ -1,0 +1,168 @@
+# rna-structure-renderer
+
+A small, fast, configurable renderer for RNA 3D structures: one C++17 core with no dependencies,
+used from the command line, Python and JavaScript (WebAssembly). It draws on the CPU, so the same
+settings give the same pixels in a browser, a notebook and a batch job on a cluster with no display.
+
+![adenine riboswitch, default settings](docs/adenine-riboswitch-1y26.png)
+
+| 800 x 600 frame, M2 Ultra | full quality | while moving (`fast`) |
+|---|---|---|
+| adenine riboswitch (1,608 atoms), native | 6 ms | 2.4 ms |
+| 17-nucleotide junction in a browser (WebAssembly, one thread) | 28 ms | 7.5 ms |
+| 70S ribosome (293,113 atoms), native | 26 ms | 14 ms |
+
+Reading the ribosome's mmCIF file and finding its bonds takes 0.2 s. Measure your own with
+`rna-structure-renderer FILE --benchmark 50`.
+
+## Use
+
+Command line:
+
+```bash
+rna-structure-renderer riboswitch.cif -o riboswitch.png --rotate 0,90,0 --settings my-style.json
+rna-structure-renderer riboswitch.cif -c "as sticks; color red, resi 20-30"
+```
+
+Python (`pip install .`; needs numpy):
+
+```python
+from rna_structure_renderer import Viewer
+
+viewer = Viewer("riboswitch.cif", settings={"width": 1200, "height": 900})
+viewer.rotate(y=90)
+viewer.save("riboswitch.png")
+pixels = viewer.render()            # numpy uint8, height x width x 4
+viewer                              # shows the image in a notebook
+
+viewer = Viewer.fetch("1y26")       # by PDB ID, from RCSB (cached in ~/.cache)
+viewer.run("select pocket, byres polymer within 5 of organic; show sticks, pocket")
+viewer.save_movie("spin.gif", image_count=36, turn=10)   # .gif/.apng/.webp need Pillow
+```
+
+JavaScript (`./js/build.sh` writes `js/rna_structure_renderer.js`):
+
+```js
+import { createViewer } from "./js/index.js";
+const viewer = await createViewer(document.querySelector("canvas"));
+viewer.loadStructure(await (await fetch("riboswitch.cif")).text());
+viewer.setSettings({ styles: [{ select: "nucleic", representation: "cartoon" }] });
+await viewer.fetch("2koc");                    // by PDB ID, from RCSB
+viewer.run("as sticks, not hydro; set stick_radius, 0.35");
+viewer.play(12);                               // 20 NMR models = 20 frames
+```
+
+Drag turns the structure, shift-drag slides it, the wheel zooms, a double click resets, a click
+selects the residue under it. `examples/viewer.html` is a working page with a PDB ID box, a
+command line, movie controls and the settings editable beside the canvas.
+
+## Selecting and editing
+
+![binding pocket of the adenine riboswitch, edited with commands](docs/adenine-riboswitch-binding-pocket.png)
+
+Selections are written in PyMOL's language, with its short forms, operator order and macros:
+
+```text
+chain A and resi 10-20+35        name C1'+N9        resn G+A        elem MG        A/12/P
+polymer  nucleic  protein  solvent  organic  inorganic  metals  hydro
+backbone (phosphate + sugar)   sidechain (the base)   phosphate   sugar   base
+not X    X and Y    X or Y    byres X    bychain X    neighbor X    bound_to X
+X around 5    X expand 5    X within 5 of Y    X beyond 5 of Y
+```
+
+`viewer.run(text)` takes PyMOL-style commands, one per line or separated by `;`. The image above
+is `orient; select pocket, byres polymer within 5 of organic; show sticks, pocket or organic;
+color orange, organic; set stick_radius, 0.5, organic; deselect; zoom pocket`.
+
+| command | does |
+|---|---|
+| `select NAME, SEL` · `deselect` · `delete NAME` · `count_atoms SEL` | named selections (default name `sele`), usable in later selections |
+| `show REP, SEL` · `hide REP, SEL` · `as REP, SEL` | representations per atom: `cartoon`, `sticks`, `spheres`, `ball_and_stick` |
+| `color COLOR, SEL` | a color (`red`, `#3050f8`) or a scheme (`element`, `nucleotide`, `chain`, `position`, `value`) |
+| `set OPTION, VALUE, SEL` | every size, for just those atoms: `stick_radius`, `sphere_scale`, `ball_scale`, `tube_radius`, `tube_smoothness`, `base_radius`, `base_style`, `nucleic_trace_atom`. Without a selection, any setting: `set outline.width_pixels, 3` |
+| `bg_color COLOR` · `remove SEL` | background; delete atoms from the structure |
+| `zoom SEL` · `center SEL` · `orient SEL` · `turn AXIS, DEGREES` · `reset` | the view |
+| `frame NUMBER` | show a movie frame (from 1) |
+
+A click works as in PyMOL: it toggles the residue under the cursor in `sele`, and a click on the
+background clears the highlight (`selection_highlight` in the settings sets its color). From code:
+`viewer.click(column, row)`, `viewer.pick(column, row)`.
+
+## Movies
+
+Every model of a file is a frame (an NMR ensemble, a trajectory written as models);
+`add_frames` appends the models of further files with the same atoms. Python: `viewer.frame = 3`,
+`viewer.frame_count`, `viewer.save_movie(path, image_count, turn)` for an animated file or a
+folder of numbered PNGs. JavaScript: `viewer.setFrame(n)`, `viewer.play(framesPerSecond)`,
+`viewer.stop()`, `viewer.onFrame`. The view, selections and edits stay as they are between frames.
+
+## Settings
+
+One JSON document configures all three interfaces. Leave a key out to keep its default; an unknown
+key is an error that lists the valid ones. Print every option with its default:
+
+```bash
+rna-structure-renderer --print-default-settings
+```
+
+The part that matters most is `styles`: an ordered list of rules, each choosing atoms and how to
+draw and color them. Every rule adds to the picture.
+
+```json
+{
+  "background": "#ffffff00",
+  "outline": {"width_pixels": 2},
+  "styles": [
+    {"select": "nucleic", "representation": "cartoon", "color_scheme": "value", "base_style": "ladder"},
+    {"select": "residue 20-24 and not element H", "representation": "ball_and_stick", "color_scheme": "element"},
+    {"select": "element MG", "representation": "spheres", "color_scheme": "uniform", "color": "#2e8b57"}
+  ]
+}
+```
+
+| key | choices |
+|---|---|
+| `select` | a selection, see [Selecting and editing](#selecting-and-editing) |
+| `representation` | `cartoon`, `spheres`, `sticks`, `ball_and_stick` |
+| `color_scheme` | `nucleotide`, `element`, `chain`, `position` (5' to 3' gradient), `value`, `uniform` |
+| `base_style` (cartoon) | `slab`, `ladder`, `none` |
+
+`value` colors each residue by a number you supply, for example a DMS reactivity:
+`viewer.set_residue_values(reactivities)` (one per residue, NaN for no data), mapped through
+`palette.value_gradient` between `palette.value_min` and `palette.value_max`.
+
+The rest of the document sets image size, `supersample` (antialiasing), `projection`, `lighting`,
+`outline`, `ambient_occlusion`, `fog` and the `palette` each color scheme draws from.
+
+## How it works
+
+`core/` is the whole renderer; the bindings only convert types.
+
+1. `structure` reads PDB or mmCIF (first model, first alternate location) and finds bonds by distance.
+2. `scene` applies the style rules and emits spheres, cylinders and triangles.
+3. `renderer` ray-casts each shape exactly per pixel into a depth buffer (no meshes), then computes
+   lighting, ambient occlusion, fog and outlines once per pixel from that buffer. Native builds
+   split every pass across up to 8 threads.
+4. `viewer` holds a structure, settings and camera, and rebuilds the scene only when it must.
+
+## Build and test
+
+```bash
+cmake -S . -B build -G Ninja -DRNA_RENDER_BUILD_PYTHON=ON -Dpybind11_DIR=$(python -m pybind11 --cmakedir)
+cmake --build build
+ctest --test-dir build --output-on-failure   # C++ core
+python -m pytest                             # Python layer
+./js/build.sh && (cd js && node --test)      # WebAssembly + JavaScript layer
+```
+
+## Limits
+
+- PNG files are written uncompressed (about 4 bytes per pixel) so the core needs no zlib.
+- Perspective is applied per shape, which is exact enough for narrow fields of view but not for a
+  wide-angle camera inside a structure.
+- Editing changes what is drawn and can delete atoms; it cannot yet write the edited structure
+  back to a file, mutate residues or build new ones.
+- Loading by PDB ID is done by Python and JavaScript (the C++ core and the command line have no
+  networking); bonds between frames are those of the first frame.
+- No surfaces, labels, hydrogen-bond or base-pair annotations, or protein ribbons (protein
+  cartoons are a tube) yet.

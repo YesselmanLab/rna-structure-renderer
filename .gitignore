@@ -1,0 +1,11 @@
+build/
+build-*/
+dist/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+node_modules/
+compile_commands.json
+*.so

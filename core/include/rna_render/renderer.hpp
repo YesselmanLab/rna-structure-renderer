@@ -1,0 +1,87 @@
+#pragma once
+
+/**
+ * @file renderer.hpp
+ * @brief Draws a scene into an RGBA image on the CPU.
+ *
+ * Every sphere and cylinder is ray-cast exactly per pixel (no triangle
+ * meshes), into a depth buffer; lighting, ambient occlusion, fog and
+ * outlines are then computed once per pixel from that buffer.
+ */
+
+#include <cstdint>
+#include <vector>
+
+#include "rna_render/math.hpp"
+#include "rna_render/scene.hpp"
+#include "rna_render/settings.hpp"
+
+namespace rna_render {
+
+/** Where the scene is seen from. The viewer looks down -z after rotation. */
+struct Camera {
+    Mat3 rotation;             ///< structure coordinates -> view coordinates
+    Vec3 center;               ///< structure point at the middle of the image
+    float view_radius = 1.0F;  ///< angstroms from the middle to the short edge
+};
+
+/** Returns a camera that shows the whole scene, unrotated. */
+[[nodiscard]] auto fit_camera(const Scene& scene) -> Camera;
+
+/** An image, row by row from the top, four bytes (R, G, B, A) per pixel. */
+struct Image {
+    int width = 0;
+    int height = 0;
+    std::vector<std::uint8_t> rgba;
+};
+
+/** A pixel of the image: column from the left edge, row from the top. */
+struct Pixel {
+    int column = 0;
+    int row = 0;
+};
+
+/** Renders scenes, reusing its buffers from one frame to the next. */
+class Renderer {
+public:
+    /** One supersample: nearest surface seen through it. */
+    struct Sample {
+        float depth;     ///< view z in angstroms; larger is nearer
+        float normal_x;  ///< view-space surface normal; z is implied (>= 0)
+        float normal_y;
+        Color color;
+    };
+
+    /**
+     * Renders @p scene.
+     *
+     * @param scene    Shapes to draw.
+     * @param camera   Viewpoint.
+     * @param settings Image size, lighting and effects.
+     * @return The image, valid until the next call.
+     * @throws std::invalid_argument if width or height is outside 1..16384
+     *         or supersample is outside 1..4.
+     */
+    auto render(const Scene& scene, const Camera& camera,
+                const Settings& settings) -> const Image&;
+
+    /**
+     * Finds what was drawn at a pixel.
+     *
+     * @return The atom of the nearest shape at @p pixel (Sphere::atom), or -1
+     * for background, a shape with no atom, or a pixel off the image.
+     */
+    [[nodiscard]] auto pick(const Scene& scene, const Camera& camera,
+                            const Settings& settings, Pixel pixel) -> int;
+
+private:
+    std::vector<Sample> samples_;
+    std::vector<float> depth_;    // sample depths with the background filled in
+    std::vector<float> blurred_;  // depth_, averaged over the occlusion radius
+    std::vector<float> nearest_;  // depth_, max over the outline width
+    std::vector<float> scratch_;
+    std::vector<Color> shaded_;
+    Image image_;
+};
+
+}  // namespace rna_render

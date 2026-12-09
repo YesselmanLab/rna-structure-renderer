@@ -1,0 +1,257 @@
+/**
+ * @file renderer_test.cpp
+ * @brief Scene building, rendering, PNG encoding and the Viewer.
+ */
+
+#include <cmath>
+
+#include "check.hpp"
+#include "rna_render/png.hpp"
+#include "rna_render/viewer.hpp"
+
+using namespace rna_render;
+
+namespace {
+
+/** Flat, unlit settings: a surface shows exactly its own color. */
+auto flat_settings() -> Settings {
+    Settings settings;
+    settings.width = 100;
+    settings.height = 100;
+    settings.supersample = 1;
+    settings.projection = Projection::orthographic;
+    settings.fog = 0.0F;
+    settings.lighting = {{0, 0, 1}, 1.0F, 0.0F, 0.0F, 1.0F};
+    settings.outline.width_pixels = 0.0F;
+    settings.ambient_occlusion.strength = 0.0F;
+    return settings;
+}
+
+auto pixel(const Image& image, int column, int row) -> Color {
+    const std::uint8_t* p =
+        &image.rgba[(static_cast<std::size_t>(row) * image.width + column) * 4];
+    return {p[0], p[1], p[2], p[3]};
+}
+
+auto same(Color a, Color b) -> bool {
+    return a.red == b.red && a.green == b.green && a.blue == b.blue &&
+           a.alpha == b.alpha;
+}
+
+constexpr Color red = {255, 0, 0, 255};
+constexpr Color blue = {0, 0, 255, 255};
+constexpr Color white = {255, 255, 255, 255};
+
+/** A camera whose image spans 20 x 20 angstroms: 5 pixels per angstrom. */
+auto camera_20_angstroms() -> Camera {
+    Camera camera;
+    camera.view_radius = 10.0F;
+    return camera;
+}
+
+void test_sphere_coverage_and_depth() {
+    Scene scene;
+    scene.radius = 10.0F;
+    scene.spheres.push_back({{0, 0, 0}, 4.0F, red});
+    scene.spheres.push_back({{0, 0, 5}, 1.0F, blue});  // nearer, smaller
+    Renderer renderer;
+    const Image& image =
+        renderer.render(scene, camera_20_angstroms(), flat_settings());
+    CHECK(same(pixel(image, 50, 50), blue),
+          "the nearer sphere hides the farther");
+    CHECK(same(pixel(image, 60, 50), red),
+          "the farther sphere shows around it");
+    CHECK(same(pixel(image, 2, 2), white), "the corner is background");
+    int covered = 0;
+    for (int row = 0; row < 100; ++row) {
+        for (int column = 0; column < 100; ++column) {
+            covered += same(pixel(image, column, row), white) ? 0 : 1;
+        }
+    }
+    // A 4 A sphere at 5 px/A is a disc of radius 20 px: pi * 20^2 = 1257.
+    CHECK(std::abs(covered - 1257) < 15, "sphere covers the area of its disc");
+}
+
+void test_cylinder_and_triangle() {
+    Scene scene;
+    scene.radius = 10.0F;
+    scene.cylinders.push_back({{-6, 5, 0}, {6, 5, 0}, 1.0F, red});
+    scene.triangles.push_back({{-6, -8, 0}, {6, -8, 0}, {0, -2, 0}, blue});
+    Renderer renderer;
+    const Image& image =
+        renderer.render(scene, camera_20_angstroms(), flat_settings());
+    // y = +5 A is 25 px above the middle row; the cylinder is 10 px thick.
+    CHECK(same(pixel(image, 50, 25), red), "cylinder axis");
+    CHECK(same(pixel(image, 50, 21), red), "inside the cylinder's radius");
+    CHECK(same(pixel(image, 50, 18), white), "outside the cylinder's radius");
+    CHECK(same(pixel(image, 10, 25), white), "past the cylinder's end");
+    CHECK(same(pixel(image, 50, 75), blue), "inside the triangle");
+    CHECK(same(pixel(image, 25, 65), white),
+          "outside the triangle's slanted edge");
+}
+
+void test_perspective_enlarges_near_shapes() {
+    Scene scene;
+    scene.radius = 10.0F;
+    scene.spheres.push_back({{-5, 0, 8}, 1.0F, red});
+    scene.spheres.push_back({{5, 0, -8}, 1.0F, blue});
+    Settings settings = flat_settings();
+    settings.projection = Projection::perspective;
+    settings.field_of_view_degrees = 40.0F;
+    Renderer renderer;
+    const Image& image =
+        renderer.render(scene, camera_20_angstroms(), settings);
+    int near_pixels = 0;
+    int far_pixels = 0;
+    for (int row = 0; row < 100; ++row) {
+        for (int column = 0; column < 100; ++column) {
+            near_pixels += same(pixel(image, column, row), red) ? 1 : 0;
+            far_pixels += same(pixel(image, column, row), blue) ? 1 : 0;
+        }
+    }
+    CHECK(far_pixels > 0 && near_pixels > 2 * far_pixels,
+          "nearer sphere is drawn larger");
+}
+
+void test_effects() {
+    Scene scene;
+    scene.radius = 10.0F;
+    scene.spheres.push_back({{0, 0, 0}, 4.0F, red});
+    Renderer renderer;
+
+    Settings settings = flat_settings();
+    settings.background = {0, 0, 0, 0};
+    settings.supersample = 2;
+    const Image transparent =
+        renderer.render(scene, camera_20_angstroms(), settings);
+    CHECK_EQUAL(int(pixel(transparent, 2, 2).alpha), 0,
+                "transparent background");
+    CHECK_EQUAL(int(pixel(transparent, 50, 50).alpha), 255, "opaque structure");
+    CHECK(same(pixel(transparent, 50, 50), red),
+          "supersampled color is unchanged");
+
+    settings = flat_settings();
+    settings.outline.width_pixels = 2.0F;
+    const Image outlined =
+        renderer.render(scene, camera_20_angstroms(), settings);
+    const Color rim = pixel(outlined, 50 + 21, 50);  // 1 px outside the disc
+    CHECK(same(rim, Color{0, 0, 0, 255}),
+          "outline drawn just outside the edge");
+    CHECK(same(pixel(outlined, 50, 50), red), "no outline in the middle");
+
+    settings = flat_settings();
+    settings.lighting = {{0, 0, 1}, 0.0F, 1.0F, 0.0F, 1.0F};
+    const Image lit = renderer.render(scene, camera_20_angstroms(), settings);
+    CHECK(pixel(lit, 50, 50).red > 250, "facing the light: full brightness");
+    CHECK(pixel(lit, 68, 50).red < 130, "near the limb: dim");
+
+    settings = flat_settings();
+    settings.width = 0;
+    CHECK(testing::rejects([&] {
+              (void)renderer.render(scene, camera_20_angstroms(), settings);
+          }),
+          "a zero-width image is rejected");
+}
+
+void test_scene_building(const std::string& fixture_dir) {
+    Structure structure = parse_structure(
+        testing::read_fixture(fixture_dir + "/two-way-junction.pdb"));
+    Settings settings;
+    settings.styles.resize(1);
+    settings.styles[0].select = "name P";
+    settings.styles[0].representation = Representation::spheres;
+    settings.styles[0].color_scheme = ColorScheme::value;
+    structure.residue_values.assign(structure.residues.size(), std::nanf(""));
+    structure.residue_values[1] = 1.0F;  // the top of the default range
+    const Scene spheres = build_scene(structure, settings);
+    // The two strands' first residues have no phosphate.
+    CHECK_EQUAL(spheres.spheres.size(), 15U, "one sphere per phosphorus");
+    CHECK(
+        same(spheres.spheres[0].color, settings.palette.value_gradient.back()),
+        "a residue's value picks its color");
+    CHECK(same(spheres.spheres[1].color, settings.palette.value_missing),
+          "NaN draws the missing-value color");
+    CHECK_EQUAL(spheres.spheres[0].radius, 1.8F, "van der Waals radius of P");
+
+    settings.styles[0].select = "all";
+    settings.styles[0].representation = Representation::sticks;
+    const Scene sticks = build_scene(structure, settings);
+    CHECK_EQUAL(sticks.cylinders.size(), 2 * structure.bonds.size(),
+                "two half-sticks per bond");
+
+    const Scene cartoon = build_scene(structure, Settings{});
+    // 17 bases: 10 purines (two rings, 11 triangles) and 7 pyrimidines (6).
+    CHECK_EQUAL(cartoon.triangles.size(), 10U * 11U + 7U * 6U, "base slabs");
+    // Two strands of 9 and 8 residues: 15 spans of 6 segments each.
+    const std::size_t tube_segments = 15U * 6U;
+    const std::size_t base_rods = 17U + 10U * 11U + 7U * 6U;
+    CHECK_EQUAL(cartoon.cylinders.size(), tube_segments + base_rods,
+                "tube breaks between strands");
+    CHECK(cartoon.radius > 10.0F && cartoon.radius < 30.0F,
+          "bounding radius in angstroms");
+
+    settings.styles[0].select = "chain Z";
+    CHECK(build_scene(structure, settings).spheres.empty(),
+          "nothing selected: empty scene");
+}
+
+void test_viewer_and_png(const std::string& fixture_dir) {
+    Viewer viewer;
+    viewer.load_structure(
+        testing::read_fixture(fixture_dir + "/two-way-junction.pdb"));
+    viewer.set_settings_json(R"({"width": 160, "height": 120})");
+    const Image first = viewer.render();
+    CHECK_EQUAL(first.rgba.size(), 160U * 120U * 4U, "image size");
+    viewer.rotate(0.0F, 90.0F, 0.0F);
+    CHECK(viewer.render().rgba != first.rgba, "rotating changes the image");
+    viewer.reset_view();
+    CHECK(viewer.render().rgba == first.rgba,
+          "reset_view restores the first image");
+    viewer.zoom(2.0F);
+    viewer.pan(30.0F, 0.0F);
+    viewer.pan(-30.0F, 0.0F);
+    viewer.zoom(0.5F);
+    CHECK(viewer.render().rgba == first.rgba, "zoom and pan undo exactly");
+    CHECK_EQUAL(viewer.render(RenderQuality::fast).width, 160,
+                "fast frames keep the size");
+    viewer.rotate(10.0F, 20.0F, 30.0F);
+    viewer.zoom(1.5F);
+    const std::array<float, 13> saved_view = viewer.view();
+    const Image turned = viewer.render();
+    viewer.reset_view();
+    viewer.set_view(saved_view);
+    CHECK(viewer.render().rgba == turned.rgba,
+          "a saved view is restored exactly");
+    viewer.reset_view();
+
+    CHECK(testing::rejects([&] {
+              viewer.set_settings_json(R"({"styles": [{"select": "bogus"}]})");
+          }),
+          "a bad selection is rejected when the settings are set");
+    CHECK(viewer.render().rgba == first.rgba,
+          "rejected settings leave the old ones in use");
+    CHECK(testing::rejects([&] { viewer.set_residue_values({1.0F, 2.0F}); }),
+          "residue values must match the residue count");
+
+    const std::vector<std::uint8_t> png = encode_png(first);
+    const std::vector<std::uint8_t> signature = {0x89, 'P',  'N',  'G',
+                                                 '\r', '\n', 0x1A, '\n'};
+    CHECK(std::vector<std::uint8_t>(png.begin(), png.begin() + 8) == signature,
+          "PNG signature");
+    // Signature 8, IHDR 25, IDAT 12 + zlib (2 + 5 per 64 kB block + data + 4),
+    // IEND 12.
+    const std::size_t raw = 120U * (160U * 4U + 1U);
+    CHECK_EQUAL(png.size(), 8U + 25U + 12U + 2U + 5U * 2U + raw + 4U + 12U,
+                "PNG size");
+}
+
+}  // namespace
+
+void run_tests(const std::string& fixture_dir) {
+    test_sphere_coverage_and_depth();
+    test_cylinder_and_triangle();
+    test_perspective_enlarges_near_shapes();
+    test_effects();
+    test_scene_building(fixture_dir);
+    test_viewer_and_png(fixture_dir);
+}

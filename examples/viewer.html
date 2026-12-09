@@ -1,0 +1,207 @@
+<!doctype html>
+<!--
+  Demo of the JavaScript package: load a structure by PDB ID or from a file,
+  edit it with PyMOL-style commands or by clicking, play multi-model files
+  as movies, and edit the settings JSON beside it.
+
+  Run:   ./js/build.sh && python3 -m http.server 8795   (from the repository root)
+  Open:  http://localhost:8795/examples/viewer.html
+  Drag turns, shift-drag slides, the wheel zooms, double click resets,
+  a click selects a residue.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rna-structure-renderer demo</title>
+<style>
+  body { margin: 0; display: flex; height: 100vh; font: 14px system-ui, sans-serif; color: #222; }
+  main { flex: 1; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; background: #f4f4f2; min-width: 0; }
+  canvas { width: 800px; height: 600px; max-width: 100%; background: #fff; box-shadow: 0 1px 6px #0002; cursor: grab; touch-action: none; }
+  aside { width: 360px; padding: 16px; display: flex; flex-direction: column; gap: 10px; border-left: 1px solid #ddd; }
+  h1 { font-size: 16px; margin: 0; }
+  textarea { flex: 1; font: 12px ui-monospace, monospace; resize: none; padding: 8px; border: 1px solid #ccc; border-radius: 4px; }
+  button { padding: 4px 10px; border: 1px solid #bbb; border-radius: 4px; background: #fff; cursor: pointer; }
+  button:hover { background: #eee; }
+  #presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  #status { min-height: 2.6em; color: #666; white-space: pre-wrap; }
+  .row { display: flex; gap: 6px; align-items: center; }
+  .row input[type=text] { flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid #ccc; border-radius: 4px; font: 12px ui-monospace, monospace; }
+  .row > label, label.row { white-space: nowrap; }
+  #movie { width: 800px; max-width: 100%; visibility: hidden; }
+  #movie input { flex: 1; }
+  #log { height: 7.5em; overflow-y: auto; margin: 0; padding: 6px 8px; background: #f7f7f5; border: 1px solid #ddd; border-radius: 4px; font: 12px ui-monospace, monospace; white-space: pre-wrap; }
+  #log .error { color: #b00020; }
+  small { color: #777; }
+  #status.error { color: #b00020; }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="canvas"></canvas>
+  <div id="movie" class="row">
+    <button id="play">Play</button>
+    <input id="frame" type="range" min="0" value="0">
+    <span id="frame-label"></span>
+  </div>
+</main>
+<aside>
+  <h1>rna-structure-renderer</h1>
+  <form id="fetch" class="row">
+    <label for="pdb-id">PDB ID</label>
+    <input id="pdb-id" type="text" placeholder="1y26" maxlength="12" spellcheck="false">
+    <button>Fetch</button>
+  </form>
+  <label class="row">or a file <input id="file" type="file" accept=".pdb,.cif,.ent,.mmcif"></label>
+  <form id="command" class="row">
+    <input id="command-text" type="text" spellcheck="false" autocomplete="off"
+           placeholder="color red, resi 20-30 and not backbone">
+    <button>Run</button>
+  </form>
+  <small>select · show · hide · as · color · set · remove · zoom · orient · turn · frame.
+    Sizes take a selection: <code>set stick_radius, 0.5, sele</code>. ↑ recalls a command.</small>
+  <pre id="log"></pre>
+  <div id="presets"></div>
+  <label for="settings">Settings (edits apply as you type and undo command edits)</label>
+  <textarea id="settings" spellcheck="false"></textarea>
+  <div id="status"></div>
+</aside>
+<script type="module">
+import { createViewer } from "../js/index.js";
+
+// Each preset is a complete settings object; anything left out is a default.
+const PRESETS = {
+  "Cartoon": {},
+  "Ladder": { styles: [{ select: "nucleic", representation: "cartoon", base_style: "ladder" }] },
+  "5' to 3'": { styles: [{ select: "nucleic", representation: "cartoon", color_scheme: "position" }] },
+  "Ball and stick": { styles: [
+    { select: "not water and not element H", representation: "ball_and_stick", color_scheme: "element" }] },
+  "Spheres": { outline: { width_pixels: 0 }, ambient_occlusion: { strength: 0.9, radius: 8 },
+    styles: [{ select: "not water", representation: "spheres", color_scheme: "nucleotide" }] },
+  "Flat drawing": { fog: 0, lighting: { ambient: 1, diffuse: 0, specular: 0 }, outline: { width_pixels: 2.5 },
+    ambient_occlusion: { strength: 0 } },
+  "Dark": { background: "#101418", outline: { width_pixels: 0 }, lighting: { specular: 0.4 },
+    styles: [{ select: "nucleic", representation: "cartoon", color_scheme: "position" },
+             { select: "base and not element H", representation: "sticks", color_scheme: "element" }] },
+};
+
+const canvas = document.getElementById("canvas");
+const settingsBox = document.getElementById("settings");
+const status = document.getElementById("status");
+
+// Render at the screen's real pixel density, so the image is sharp.
+canvas.width = 800 * devicePixelRatio;
+canvas.height = 600 * devicePixelRatio;
+const viewer = await createViewer(canvas);
+
+function applySettingsText() {
+  try {
+    const started = performance.now();
+    viewer.setSettings(JSON.parse(settingsBox.value));
+    status.className = "";
+    status.textContent = `${canvas.width} x ${canvas.height} px, frame ${(performance.now() - started).toFixed(0)} ms`;
+  } catch (error) {
+    status.className = "error";
+    status.textContent = error.message;
+  }
+}
+
+function showSettings(settings) {
+  settingsBox.value = JSON.stringify(settings, null, 2);
+  applySettingsText();
+}
+
+for (const [name, settings] of Object.entries(PRESETS)) {
+  const button = document.createElement("button");
+  button.textContent = name;
+  button.addEventListener("click", () => showSettings(settings));
+  document.getElementById("presets").append(button);
+}
+settingsBox.addEventListener("input", applySettingsText);
+
+const log = document.getElementById("log");
+function report(text, isError = false) {
+  if (text === "") return;
+  const line = document.createElement("div");
+  line.textContent = text.trimEnd();
+  line.className = isError ? "error" : "";
+  log.append(line);
+  log.scrollTop = log.scrollHeight;
+}
+
+// The movie bar appears only for structures with more than one frame.
+const playButton = document.getElementById("play");
+const frameSlider = document.getElementById("frame");
+function showFrame(frame) {
+  frameSlider.value = frame;
+  document.getElementById("frame-label").textContent = `frame ${frame + 1} / ${viewer.frameCount}`;
+}
+function showMovieBar() {
+  document.getElementById("movie").style.visibility = viewer.frameCount > 1 ? "visible" : "hidden";
+  frameSlider.max = viewer.frameCount - 1;
+  playButton.textContent = "Play";
+  showFrame(viewer.frame);
+}
+viewer.onFrame = showFrame;
+frameSlider.addEventListener("input", () => viewer.setFrame(Number(frameSlider.value)));
+playButton.addEventListener("click", () => {
+  if (viewer.isPlaying) viewer.stop(); else viewer.play(12);
+  playButton.textContent = viewer.isPlaying ? "Pause" : "Play";
+});
+
+/** Runs a loading step, then applies the settings box to the new structure. */
+async function loadWith(step, name) {
+  try {
+    await step();
+    applySettingsText();
+    showMovieBar();
+    report(`loaded ${name}: ${viewer.countAtoms("all")} atoms, ${viewer.frameCount} frame(s)`);
+  } catch (error) {
+    report(error.message, true);
+  }
+}
+document.getElementById("file").addEventListener("change", (event) => {
+  const [file] = event.target.files;
+  if (file !== undefined) loadWith(async () => viewer.loadStructure(await file.text()), file.name);
+});
+document.getElementById("fetch").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const id = document.getElementById("pdb-id").value;
+  loadWith(() => viewer.fetch(id), id);
+});
+
+const commandText = document.getElementById("command-text");
+const history = [];
+let historyAt = 0;
+document.getElementById("command").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const command = commandText.value.trim();
+  if (command === "") return;
+  history.push(command);
+  historyAt = history.length;
+  commandText.value = "";
+  report(`> ${command}`);
+  try {
+    report(viewer.run(command));
+    showFrame(viewer.frame);
+  } catch (error) {
+    report(error.message, true);
+  }
+});
+commandText.addEventListener("keydown", (event) => {
+  const step = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+  if (step === undefined) return;
+  event.preventDefault();
+  historyAt = Math.min(Math.max(historyAt + step, 0), history.length);
+  commandText.value = history[historyAt] ?? "";
+});
+viewer.onClick = (label) => report(
+  label === "" ? "selection cleared" : `clicked ${label}: sele has ${viewer.countAtoms("sele")} atoms`);
+
+await loadWith(async () => viewer.loadStructure(
+  await (await fetch("../core/tests/data/two-way-junction.pdb")).text()), "two-way-junction.pdb");
+settingsBox.value = JSON.stringify(PRESETS["Cartoon"], null, 2);
+applySettingsText();
+window.viewer = viewer;  // for experimenting in the browser console
+</script>
+</body>
+</html>
