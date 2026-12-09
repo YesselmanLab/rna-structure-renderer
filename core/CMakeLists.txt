@@ -9,6 +9,7 @@ add_library(rna_render_core
   src/png.cpp
   src/viewer.cpp
   src/viewer_report.cpp
+  src/viewer_grid.cpp
   src/viewer_view.cpp
   src/commands.cpp
 )

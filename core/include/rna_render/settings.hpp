@@ -53,6 +53,12 @@ enum class BaseStyle {
 
 enum class Projection { perspective, orthographic };
 
+/**
+ * Where structures are drawn: `overlay` puts them all in one view, where
+ * they are; `grid` gives each its own cell, fitted to it, all turned alike.
+ */
+enum class Layout { overlay, grid };
+
 /** What a click, or the pointer resting on the image, takes hold of. */
 enum class PickLevel { atom, residue, chain, object };
 
@@ -138,6 +144,7 @@ struct Settings {
     /** The mark on what the pointer is over. */
     Highlight hover_highlight = {{0, 170, 255, 255}, 0.25F, 2.5F};
     PickLevel pick_level = PickLevel::residue;
+    Layout layout = Layout::overlay;
     Palette palette;
     std::vector<Style> styles;  ///< applied in order; each adds what it draws
 

@@ -15,13 +15,18 @@
  *   viewer.play(12);                                  // multi-model files are movies
  *
  * Each structure is an object with a name, and that name selects its atoms.
- * Drag turns the view, shift-drag (or right-drag) slides it, the wheel
+ * Drag turns the view, right-drag (or ctrl-drag) slides it, the wheel
  * zooms, a double click resets it. The pointer marks what it rests on. A
  * click selects that into the selection "sele" (click again to take it out;
- * click the background to clear), as in PyMOL; the `pick_level` setting says
- * whether "that" is an atom, a residue, a chain or an object. With Alt held,
- * or with `viewer.mouseMode = "move"`, the same drags turn and slide the
- * object under the pointer instead of the view.
+ * click the background to clear) and a shift-drag adds everything in the box
+ * it draws, as in PyMOL; the `pick_level` setting says whether "that" is an
+ * atom, a residue, a chain or an object. With Alt held, or with
+ * `viewer.mouseMode = "move"`, drags turn and (with shift) slide the object
+ * under the pointer instead of the view.
+ *
+ * Keys, once the canvas has been clicked: Cmd/Ctrl+Z undoes the last edit,
+ * Shift+Cmd/Ctrl+Z redoes it, G switches between one view of everything and
+ * a grid with a cell per structure.
  *
  * js/panel.js adds a list of the objects and chains with one-click hide,
  * color, zoom and delete.
@@ -49,20 +54,25 @@ export async function defaultSettings() {
   return JSON.parse((await load()).defaultSettingsJson());
 }
 
-// While something moves, frames are drawn at one sample per pixel; this long
-// after the last movement, one full-quality frame replaces them.
+// A frame drawn while something moves may take this long. When a full-quality
+// frame fits, moving costs no quality at all; when it does not, the frame is
+// drawn at one sample per pixel, and only if that is too slow as well, smaller.
+const MOVING_FRAME_BUDGET_MS = 34;
+// This long after the last movement, a full-quality frame replaces a lesser one.
 const FULL_QUALITY_DELAY_MS = 120;
 const DEGREES_PER_PIXEL = 0.5;
 const ZOOM_PER_WHEEL_PIXEL = 0.0015;
 // A press that moves less than this many CSS pixels before release is a click.
 const CLICK_SLOP_PIXELS = 4;
-// A frame drawn while something moves holds at most this many pixels: a
-// larger canvas gets a smaller image, stretched, so dragging stays smooth.
-const MOVING_PIXEL_BUDGET = 400_000;
 // A still frame takes at most this many samples (pixels times supersample
 // squared); a canvas beyond that is drawn with one sample per pixel, which
 // on the dense screens that have so many pixels is already sharp.
 const STILL_SAMPLE_BUDGET = 6_000_000;
+const BOX_STYLE = "position:fixed;z-index:999;pointer-events:none;border:1px solid #e0e;" +
+  "background:#e0e2";
+const CELL_NAME_STYLE = "position:fixed;z-index:998;pointer-events:none;padding:3px 8px;" +
+  "font:12px system-ui,sans-serif;color:#555;white-space:nowrap;overflow:hidden;" +
+  "text-overflow:ellipsis;box-sizing:border-box;border-left:1px solid #8883;border-top:1px solid #8883";
 const TOOLTIP_STYLE = "position:fixed;z-index:1000;pointer-events:none;padding:2px 7px;" +
   "border-radius:4px;background:#222d;color:#fff;font:12px system-ui,sans-serif;white-space:nowrap";
 
@@ -127,6 +137,11 @@ export class CanvasViewer {
     this.hoverRequest = null;
     this.hoverJson = "";
     this.tooltip = null;
+    this.selectionBox = null; // the rectangle of a shift-drag
+    this.cellNames = []; // the names over the cells of the grid
+    this.cellsJson = "[]";
+    // How long the last frame of each kind took: what a moving frame can afford.
+    this.frameMs = { full: 0, fast: 0 };
     this.mouseListeners = new AbortController(); // delete() detaches them
     this.readSize();
     if (canvas === null) return;
@@ -316,6 +331,91 @@ export class CanvasViewer {
   setShapes(group, shapes) {
     this.callCore(() => this.core.setShapes(group, JSON.stringify(shapes)));
     this.draw();
+  }
+
+  /*---------------------------------------------------------------------
+   *  Undo, box selection, grid
+   *--------------------------------------------------------------------*/
+
+  /**
+   * Takes back the last edit: a structure added or deleted, atoms removed,
+   * hidden, shown, recolored or resized, a setting, an object moved. The
+   * view is not an edit. Up to 30 steps.
+   *
+   * @returns {boolean} Whether there was one.
+   */
+  undo() {
+    const isUndone = this.core.undo();
+    if (isUndone) this.changed();
+    return isUndone;
+  }
+
+  /** Takes back the last undo(). @returns {boolean} Whether there was one. */
+  redo() {
+    const isRedone = this.core.redo();
+    if (isRedone) this.changed();
+    return isRedone;
+  }
+
+  /**
+   * Makes the state as it is now a step undo() returns to. The editing
+   * methods do this themselves; call it before moving an object from code
+   * (moveObject, turnObject, setObjectPlacement), once per whole move.
+   */
+  saveUndoPoint() {
+    this.core.saveUndoPoint();
+  }
+
+  /**
+   * Adds everything drawn inside a rectangle of the image to "sele", widened
+   * to residues, chains or objects by the `pick_level` setting.
+   *
+   * @returns {number} The number of atoms in "sele" afterwards.
+   */
+  selectBox(left, top, right, bottom) {
+    const count = this.core.selectBox(left, top, right, bottom);
+    this.changed();
+    return count;
+  }
+
+  /** @returns {"overlay" | "grid"} */
+  get layout() {
+    return this.getSettings().layout;
+  }
+
+  /**
+   * "grid" draws every structure in its own cell under its name, all turned
+   * and zoomed together; "overlay" draws them in one view, where they are.
+   */
+  setLayout(layout) {
+    this.run(`set layout, ${layout}`);
+  }
+
+  /** @returns {object[]} The cells of the grid: `{name, left, top, width, height}` in image pixels. */
+  gridCells() {
+    return JSON.parse(this.core.gridCellsJson());
+  }
+
+  /** Puts each structure's name over its cell of the grid. */
+  placeCellNames() {
+    const json = this.core.gridCellsJson();
+    const box = this.canvas.getBoundingClientRect();
+    const key = json + [box.left, box.top, box.width, box.height].join();
+    if (key === this.cellsJson) return;
+    this.cellsJson = key;
+    for (const made of this.cellNames) made.remove();
+    const scale = box.width / this.width;
+    this.cellNames = JSON.parse(json).map((cell) => {
+      const made = this.canvas.ownerDocument.createElement("div");
+      made.style.cssText = CELL_NAME_STYLE;
+      made.style.left = `${box.left + cell.left * scale}px`;
+      made.style.top = `${box.top + cell.top * scale}px`;
+      made.style.width = `${cell.width * scale}px`;
+      made.style.height = `${cell.height * scale}px`;
+      made.textContent = cell.name;
+      this.canvas.ownerDocument.body.append(made);
+      return made;
+    });
   }
 
   /*---------------------------------------------------------------------
@@ -593,15 +693,30 @@ export class CanvasViewer {
   /** Draws on the canvas at once; draw() is the one to call. */
   drawNow(quality = "full") {
     if (this.canvas === null) return;
-    const pixelCount = this.width * this.height;
-    const scale = quality === "fast" ? Math.min(1, Math.sqrt(MOVING_PIXEL_BUDGET / pixelCount)) : 1;
-    if (scale < 1) {
+    const start = performance.now();
+    const kind = quality === "fast" ? this.movingKind() : "full";
+    if (kind === "small") {
+      const scale = Math.sqrt(MOVING_FRAME_BUDGET_MS / this.frameMs.fast);
       this.drawStretched(scale);
-      return;
+      // What a whole frame would have taken, so the size follows the load.
+      this.frameMs.fast = (performance.now() - start) / scale ** 2;
+    } else {
+      const isOverBudget = this.width * this.height * this.supersample ** 2 > STILL_SAMPLE_BUDGET;
+      const pixels = this.core.render(kind === "fast" || isOverBudget);
+      this.context.putImageData(this.imageOf(pixels, this.width, this.height), 0, 0);
+      this.frameMs[kind] = performance.now() - start;
     }
-    const isOverBudget = pixelCount * this.supersample ** 2 > STILL_SAMPLE_BUDGET;
-    const pixels = this.core.render(quality === "fast" || isOverBudget);
-    this.context.putImageData(this.imageOf(pixels, this.width, this.height), 0, 0);
+    this.placeCellNames();
+  }
+
+  /**
+   * @returns {"full" | "fast" | "small"} The best frame that fits the time a
+   *   moving frame may take: full quality, one sample per pixel, or a
+   *   smaller image stretched.
+   */
+  movingKind() {
+    if (this.frameMs.full <= MOVING_FRAME_BUDGET_MS) return "full";
+    return this.frameMs.fast <= MOVING_FRAME_BUDGET_MS ? "fast" : "small";
   }
 
   /** Draws a smaller image and stretches it over the canvas. */
@@ -664,6 +779,8 @@ export class CanvasViewer {
     this.sizeObserver?.disconnect();
     this.mouseListeners.abort();
     this.tooltip?.remove();
+    this.selectionBox?.remove();
+    for (const made of this.cellNames) made.remove();
     this.canvas = null; // frames still waiting are dropped
     this.core.delete();
   }
@@ -704,12 +821,21 @@ export class CanvasViewer {
       this.hoverJson = "";
       const movesObject = this.mouseMode === "move" || event.altKey;
       const object = movesObject ? this.pickAt(...this.pixelUnder(event)).object ?? null : null;
-      press = { x: event.clientX, y: event.clientY, object };
+      // Shift-drag on the view draws a selection box, as in PyMOL.
+      const isBox = object === null && event.shiftKey && event.button === 0;
+      press = { x: event.clientX, y: event.clientY, object, isBox, hasMoved: false };
+      canvas.focus({ preventScroll: true });
     });
     listen("pointerup", (event) => {
       const isClick = press !== null && event.button === 0 &&
         Math.hypot(event.clientX - press.x, event.clientY - press.y) < CLICK_SLOP_PIXELS;
+      const released = press;
       press = null;
+      if (this.selectionBox !== null) this.selectionBox.hidden = true;
+      if (released?.isBox && !isClick) {
+        this.selectBox(...this.pixelUnder({ clientX: released.x, clientY: released.y }), ...this.pixelUnder(event));
+        return;
+      }
       if (!isClick) return;
       const pixel = this.pixelUnder(event);
       const info = this.pickAt(...pixel);
@@ -724,7 +850,13 @@ export class CanvasViewer {
       const down = event.movementY * scale();
       const turnX = event.movementY * DEGREES_PER_PIXEL;
       const turnY = event.movementX * DEGREES_PER_PIXEL;
-      const isSlide = event.shiftKey || event.buttons === 2;
+      if (press.isBox) {
+        this.showSelectionBox(press, event);
+        return;
+      }
+      const isSlide = event.shiftKey || event.ctrlKey || event.buttons === 2;
+      if (press.object !== null && !press.hasMoved) this.saveUndoPoint(); // one step per drag
+      press.hasMoved = true;
       if (press.object === null) {
         if (isSlide) this.pan(right, down); else this.rotate(turnX, turnY);
         return;
@@ -740,7 +872,37 @@ export class CanvasViewer {
       this.zoom(Math.exp(-event.deltaY * ZOOM_PER_WHEEL_PIXEL));
     }, { passive: false });
     listen("dblclick", () => this.resetView());
+    if (canvas.tabIndex < 0) canvas.tabIndex = 0; // so it can take the keys below
+    canvas.style.outline = "none";
+    listen("keydown", (event) => {
+      const key = event.key.toLowerCase();
+      const isCommand = event.metaKey || event.ctrlKey;
+      if (isCommand && key === "z") {
+        event.preventDefault();
+        if (event.shiftKey) this.redo(); else this.undo();
+      } else if (isCommand && key === "y") {
+        event.preventDefault();
+        this.redo();
+      } else if (!isCommand && key === "g") {
+        this.setLayout(this.layout === "grid" ? "overlay" : "grid");
+      }
+    });
     listen("contextmenu", (event) => event.preventDefault());
+  }
+
+  /** Draws the rectangle of a shift-drag from where it began to the pointer. */
+  showSelectionBox(press, event) {
+    if (this.selectionBox === null) {
+      this.selectionBox = this.canvas.ownerDocument.createElement("div");
+      this.selectionBox.style.cssText = BOX_STYLE;
+      this.canvas.ownerDocument.body.append(this.selectionBox);
+    }
+    const style = this.selectionBox.style;
+    style.left = `${Math.min(press.x, event.clientX)}px`;
+    style.top = `${Math.min(press.y, event.clientY)}px`;
+    style.width = `${Math.abs(event.clientX - press.x)}px`;
+    style.height = `${Math.abs(event.clientY - press.y)}px`;
+    this.selectionBox.hidden = false;
   }
 
   /** Looks at what the pointer is on, at most once per painted frame. */

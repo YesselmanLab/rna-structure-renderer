@@ -193,3 +193,23 @@ def test_movie_frames_and_files(tmp_path: Path) -> None:
 def test_fetch_rejects_what_is_not_a_pdb_id() -> None:
     with pytest.raises(ValueError, match="not a PDB ID"):
         Viewer.fetch("../../etc/passwd")
+
+
+def test_undo_box_selection_and_grid() -> None:
+    viewer = Viewer(JUNCTION, settings={"width": 400, "height": 200}, name="left")
+    atom_count = len(viewer.atoms("all"))
+    viewer.add(JUNCTION, name="right")
+    assert viewer.remove("left") == atom_count
+    assert viewer.undo() and len(viewer.atoms("left")) == atom_count
+    assert viewer.redo() and not viewer.redo()
+    assert viewer.undo()
+
+    viewer.run("set layout, grid")
+    cells = viewer.grid_cells
+    assert [cell["name"] for cell in cells] == ["left", "right"]
+    assert cells[1]["left"] == 200 and cells[1]["width"] == 200
+    assert viewer.render().shape == (200, 400, 4)
+    assert viewer.select_box(200, 0, 400, 200) == atom_count
+    assert len(viewer.atoms("sele and left")) == 0
+    viewer.run("set layout, overlay")
+    assert viewer.grid_cells == []

@@ -165,6 +165,36 @@ test("the pointer marks what it is on and a click takes a whole chain", async ()
   viewer.delete();
 });
 
+test("edits undo, a box selects and the grid gives each structure a cell", async () => {
+  const viewer = await createViewer();
+  viewer.loadStructure(junction, "left");
+  viewer.addStructure(junction, "right");
+  viewer.setSettings({ width: 400, height: 200 });
+  viewer.color("red", "left");
+  assert.equal(viewer.remove("right"), 539);
+  assert.ok(viewer.undo(), "removing is undone");
+  assert.equal(viewer.countAtoms("right"), 539);
+  assert.ok(viewer.redo() && !viewer.redo(), "and redone, once");
+  viewer.undo();
+  const placement = viewer.objectPlacement("right");
+  viewer.saveUndoPoint();
+  viewer.moveObject("right", 30, 0);
+  viewer.moveObject("right", 30, 0);
+  assert.ok(viewer.undo(), "a whole move is one step");
+  assert.deepEqual(viewer.objectPlacement("right"), placement);
+
+  assert.equal(viewer.layout, "overlay");
+  assert.deepEqual(viewer.gridCells(), []);
+  viewer.setLayout("grid");
+  assert.deepEqual(viewer.gridCells().map((cell) => [cell.name, cell.left, cell.width]),
+    [["left", 0, 200], ["right", 200, 200]]);
+  assert.equal(viewer.render().rgba.length, 400 * 200 * 4);
+  assert.equal(viewer.pickAt(300, 100).object, "right", "a cell picks its own structure");
+  assert.equal(viewer.selectBox(0, 0, 199, 199), 539, "a box takes what its cell shows");
+  assert.equal(viewer.countAtoms("sele and right"), 0);
+  viewer.delete();
+});
+
 test("frame time", async () => {
   const viewer = await createViewer();
   viewer.loadStructure(junction);

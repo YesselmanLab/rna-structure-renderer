@@ -295,6 +295,114 @@ void test_objects(const std::string& text) {
           "which are in view");
 }
 
+void test_undo(const std::string& text) {
+    Viewer viewer;
+    viewer.load_structure(text, "left");
+    CHECK(!viewer.undo() && !viewer.redo(), "a new viewer has nothing to undo");
+    const int atom_count = viewer.count_atoms("all");
+    (void)viewer.add_structure(text, "right");
+    (void)viewer.remove("left");
+    CHECK_EQUAL(viewer.count_atoms("all"), atom_count, "one object is left");
+    CHECK(viewer.undo(), "removing can be undone");
+    CHECK_EQUAL(viewer.count_atoms("left"), atom_count, "and its atoms return");
+    CHECK(viewer.redo(), "and done again");
+    CHECK_EQUAL(viewer.structure().objects.size(), std::size_t{1},
+                "redo removes it again");
+    CHECK(viewer.undo() && viewer.undo(), "undo goes back step by step");
+    CHECK_EQUAL(viewer.structure().objects.size(), std::size_t{1},
+                "to before the second structure was added");
+
+    const std::string before = viewer.settings_json();
+    viewer.run("color red; set stick_radius, 0.9; as sticks; disable resi 1-3");
+    viewer.run("translate [5, 0, 0], left");
+    const Vec3 moved = viewer.structure().atoms[0].position;
+    CHECK(viewer.undo(), "a move by command can be undone");
+    CHECK(std::abs(viewer.structure().atoms[0].position.x - moved.x + 5.0F) <
+              1e-3F,
+          "the object is back where it was");
+    viewer.run("undo; undo; undo; undo");
+    CHECK(viewer.settings_json() == before, "the settings are as before");
+    CHECK(contains(viewer.run("undo"), "nothing to undo"),
+          "undo says when there is nothing left");
+    viewer.run("color blue");
+    CHECK(!viewer.redo(), "a new edit drops what could be redone");
+    CHECK(testing::rejects([&] { (void)viewer.run("color no_such_color"); }),
+          "a bad edit is rejected");
+    CHECK(viewer.undo() && !viewer.undo(), "and leaves no undo point behind");
+}
+
+void test_box_selection_and_grid(const std::string& text) {
+    Viewer viewer;
+    viewer.set_settings_json(flat_settings_json());
+    viewer.load_structure(text, "left");
+    (void)viewer.add_structure(text, "right");
+    viewer.run("set projection, orthographic; translate [60, 0, 0], right");
+    viewer.run("as spheres; color red, left; color blue, right; zoom");
+    const int atom_count = viewer.count_atoms("left");
+    const Settings settings = settings_from_json(viewer.settings_json());
+    const int middle = settings.width / 2;
+
+    CHECK_EQUAL(viewer.select_box({0, 0}, {middle, settings.height}),
+                atom_count, "a box over the left half takes the left object");
+    CHECK_EQUAL(viewer.count_atoms("sele and right"), 0,
+                "and none of the right");
+    CHECK_EQUAL(
+        viewer.select_box({settings.width, settings.height}, {middle, 0}),
+        2 * atom_count, "a second box adds to the selection");
+    viewer.run("delete sele");
+    CHECK_EQUAL(viewer.select_box({0, 0}, {2, 2}), 0,
+                "an empty corner takes none");
+    viewer.run("delete sele; disable right");
+    CHECK_EQUAL(viewer.select_box({0, 0}, {settings.width, settings.height}),
+                atom_count, "hidden atoms are not taken");
+    viewer.run("enable; delete sele");
+
+    CHECK_EQUAL(viewer.grid_cells_json(), std::string("[]"),
+                "the overlay layout has no cells");
+    viewer.run("set layout, grid");
+    const std::string cells = viewer.grid_cells_json();
+    CHECK(contains(cells, "\"name\": \"left\", \"left\": 0, \"top\": 0") &&
+              contains(cells, "\"name\": \"right\", \"left\": " +
+                                  std::to_string(middle)),
+          "the grid gives each object a cell: " + cells);
+    const Image& grid = viewer.render();
+    CHECK_EQUAL(grid.width, settings.width, "the grid fills the image");
+    const auto count_in_half = [&](Color color, bool is_right) {
+        int count = 0;
+        for (int row = 0; row < grid.height; ++row) {
+            for (int column = is_right ? middle : 0;
+                 column < (is_right ? grid.width : middle); ++column) {
+                const std::size_t at =
+                    (static_cast<std::size_t>(row) * grid.width + column) * 4;
+                count += grid.rgba[at] == color.red &&
+                         grid.rgba[at + 1] == color.green &&
+                         grid.rgba[at + 2] == color.blue;
+            }
+        }
+        return count;
+    };
+    CHECK(count_in_half(red, false) > 0 && count_in_half(red, true) == 0,
+          "the first object is drawn in the first cell only");
+    CHECK(count_in_half(blue, true) > 0 && count_in_half(blue, false) == 0,
+          "the second in the second");
+    const Pixel on_right = first_pixel(grid, blue);
+    CHECK(contains(viewer.pick_json(on_right.column, on_right.row),
+                   "\"object\": \"right\""),
+          "a pixel of a cell picks that cell's object");
+    CHECK_EQUAL(
+        viewer.select_box({middle, 0}, {settings.width, settings.height}),
+        atom_count, "a box over a cell takes what is drawn in it");
+    CHECK_EQUAL(viewer.count_atoms("sele and left"), 0, "and nothing else");
+    const int before_zoom = count_in_half(blue, true);
+    viewer.zoom(0.5F);
+    const Image& smaller = viewer.render();
+    CHECK(count_pixels(smaller, blue) < before_zoom,
+          "zooming out shrinks every cell's structure");
+    viewer.run("set layout, overlay");
+    CHECK_EQUAL(viewer.grid_cells_json(), std::string("[]"),
+                "and the overlay returns");
+}
+
 void test_pointer(const std::string& text) {
     constexpr Color selection_ring = {255, 0, 255, 255};
     constexpr Color hover_ring = {0, 170, 255, 255};
@@ -395,6 +503,8 @@ void run_tests(const std::string& fixture_dir) {
     test_remove_and_frames(viewer, text);
     test_objects(text);
     test_pointer(text);
+    test_undo(text);
+    test_box_selection_and_grid(text);
     Viewer empty;
     CHECK_EQUAL(empty.render().width, Settings{}.width,
                 "a viewer with nothing loaded renders");

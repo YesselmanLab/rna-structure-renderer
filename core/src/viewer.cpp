@@ -23,6 +23,7 @@ namespace {
 // The selection a mouse click edits, as in PyMOL.
 constexpr const char* clicked_selection = "sele";
 constexpr int max_image_side = 16384;
+constexpr std::size_t max_undo_points = 30;
 
 /**
  * Returns the index of the object called @p name.
@@ -144,6 +145,8 @@ void Viewer::load_structure(std::string_view text, std::string_view name) {
     structure_ = std::move(structure);
     display_ = std::move(display);
     named_.clear();
+    undo_points_.clear();
+    redo_points_.clear();
     frame_ = 0;
     hovered_range_ = {};
     is_scene_stale_ = true;
@@ -162,8 +165,10 @@ auto Viewer::add_structure(std::string_view text, std::string_view name)
         load_structure(text, unique);
         return unique;
     }
+    Structure added = parse_structure(text, unique);
+    save_undo_point();
     const std::size_t old_atom_count = structure_.atoms.size();
-    append_structure(structure_, parse_structure(text, unique));
+    append_structure(structure_, std::move(added));
     try {
         extend_display(display_, structure_, settings_, named_);
     } catch (const std::invalid_argument&) {
@@ -171,6 +176,7 @@ auto Viewer::add_structure(std::string_view text, std::string_view name)
         AtomMask is_new(structure_.atoms.size(), 1);
         std::fill_n(is_new.begin(), old_atom_count, 0);
         remove_atoms(structure_, is_new);
+        undo_points_.pop_back();
         throw;
     }
     for (auto& [selection_name, mask] : named_) {
@@ -221,7 +227,9 @@ auto Viewer::object_named(std::string_view name) const -> const Object& {
 
 void Viewer::set_settings_json(std::string_view json) {
     Settings settings = settings_from_json(json);
-    display_ = display_from_styles(structure_, settings, named_);
+    Display display = display_from_styles(structure_, settings, named_);
+    save_undo_point();
+    display_ = std::move(display);
     settings_ = std::move(settings);
     hovered_range_ = {};
     is_scene_stale_ = true;
@@ -233,6 +241,18 @@ auto Viewer::settings_json() const -> std::string {
 
 void Viewer::set_option(std::string_view key, std::string_view value,
                         std::string_view expression) {
+    save_undo_point();
+    try {
+        apply_option(key, value, expression);
+    } catch (const std::invalid_argument&) {
+        undo_points_.pop_back();  // nothing changed
+        throw;
+    }
+    is_scene_stale_ = true;
+}
+
+void Viewer::apply_option(std::string_view key, std::string_view value,
+                          std::string_view expression) {
     const std::vector<std::string> size_options = style_size_options();
     const bool is_size_option =
         std::find(size_options.begin(), size_options.end(), key) !=
@@ -255,7 +275,6 @@ void Viewer::set_option(std::string_view key, std::string_view value,
             display_ = display_from_styles(structure_, settings_, named_);
         }
     }
-    is_scene_stale_ = true;
 }
 
 void Viewer::resize(int width, int height) {
@@ -336,7 +355,7 @@ void Viewer::delete_named(std::string_view name) {
         throw std::invalid_argument("nothing is called '" + std::string(name) +
                                     "': it is no selection and no object");
     }
-    (void)remove(name);  // an object's name selects its atoms
+    (void)remove(name);  // an object's name selects its atoms; undoable
 }
 
 auto Viewer::selection_names() const -> std::vector<std::string> {
@@ -346,18 +365,32 @@ auto Viewer::selection_names() const -> std::vector<std::string> {
 }
 
 void Viewer::show(Representation representation, std::string_view expression) {
-    rna_render::show(display_, mask_of(expression), representation);
+    const AtomMask mask = mask_of(expression);
+    save_undo_point();
+    rna_render::show(display_, mask, representation);
+    is_scene_stale_ = true;
+}
+
+void Viewer::show_only(Representation representation,
+                       std::string_view expression) {
+    const AtomMask mask = mask_of(expression);
+    save_undo_point();
+    rna_render::hide(display_, mask, std::nullopt);
+    rna_render::show(display_, mask, representation);
     is_scene_stale_ = true;
 }
 
 void Viewer::hide(std::optional<Representation> representation,
                   std::string_view expression) {
-    rna_render::hide(display_, mask_of(expression), representation);
+    const AtomMask mask = mask_of(expression);
+    save_undo_point();
+    rna_render::hide(display_, mask, representation);
     is_scene_stale_ = true;
 }
 
 void Viewer::disable(std::string_view expression) {
     const AtomMask mask = mask_of(expression);
+    save_undo_point();
     display_.hidden.resize(mask.size(), 0);
     for (std::size_t i = 0; i < mask.size(); ++i) {
         if (mask[i] != 0) display_.hidden[i] = 1;
@@ -368,6 +401,7 @@ void Viewer::disable(std::string_view expression) {
 void Viewer::enable(std::string_view expression) {
     const AtomMask mask = mask_of(expression);
     if (display_.hidden.empty()) return;
+    save_undo_point();
     for (std::size_t i = 0; i < mask.size(); ++i) {
         if (mask[i] != 0) display_.hidden[i] = 0;
     }
@@ -378,8 +412,9 @@ void Viewer::enable(std::string_view expression) {
 void Viewer::color(std::string_view color, std::string_view expression) {
     const std::optional<ColorScheme> scheme = scheme_named(color);
     const Color uniform = scheme.has_value() ? Color{} : parse_color(color);
-    recolor(display_, mask_of(expression),
-            scheme.value_or(ColorScheme::uniform), uniform);
+    const AtomMask mask = mask_of(expression);
+    save_undo_point();
+    recolor(display_, mask, scheme.value_or(ColorScheme::uniform), uniform);
     is_scene_stale_ = true;
 }
 
@@ -387,6 +422,7 @@ auto Viewer::remove(std::string_view expression) -> int {
     const AtomMask is_removed = mask_of(expression);
     const int count = count_selected(is_removed);
     if (count == 0) return 0;
+    save_undo_point();
     remove_atoms(structure_, is_removed);
     // Every per-atom list loses the entries of the atoms that went; the
     // optional ones are either empty or hold one entry per atom.
@@ -399,6 +435,52 @@ auto Viewer::remove(std::string_view expression) -> int {
     frame_ = std::clamp(frame_, 0, std::max(frame_count() - 1, 0));
     place_atoms();
     return count;
+}
+
+/*===========================================================================
+ *  Undo
+ *==========================================================================*/
+
+auto Viewer::snapshot() const -> Snapshot {
+    return {structure_, settings_, display_, named_, frame_};
+}
+
+void Viewer::restore(Snapshot&& saved) {
+    // The image size belongs to the window, not to the edits.
+    saved.settings.width = settings_.width;
+    saved.settings.height = settings_.height;
+    structure_ = std::move(saved.structure);
+    settings_ = std::move(saved.settings);
+    display_ = std::move(saved.display);
+    named_ = std::move(saved.named);
+    frame_ = saved.frame;
+    display_.hovered.clear();
+    hovered_range_ = {};
+    is_scene_stale_ = true;
+}
+
+void Viewer::save_undo_point() {
+    undo_points_.push_back(snapshot());
+    if (undo_points_.size() > max_undo_points) {
+        undo_points_.erase(undo_points_.begin());
+    }
+    redo_points_.clear();
+}
+
+auto Viewer::undo() -> bool {
+    if (undo_points_.empty()) return false;
+    redo_points_.push_back(snapshot());
+    restore(std::move(undo_points_.back()));
+    undo_points_.pop_back();
+    return true;
+}
+
+auto Viewer::redo() -> bool {
+    if (redo_points_.empty()) return false;
+    undo_points_.push_back(snapshot());
+    restore(std::move(redo_points_.back()));
+    redo_points_.pop_back();
+    return true;
 }
 
 auto Viewer::run(std::string_view commands) -> std::string {
@@ -421,7 +503,15 @@ void Viewer::set_shapes(std::string_view group, std::string_view json) {
 
 auto Viewer::pick_id(int column, int row) -> int {
     rebuild_scene_if_stale();
-    return renderer_.pick(scene_, camera_, settings_, {column, row});
+    if (!is_grid()) {
+        return renderer_.pick(scene_, camera_, settings_, {column, row});
+    }
+    const int cell = cell_at({column, row});
+    if (cell < 0) return -1;
+    const CellView view = cell_view(static_cast<std::size_t>(cell));
+    return cell_renderer_.pick(
+        cell_scenes_[static_cast<std::size_t>(cell)], view.camera,
+        view.settings, {column - view.corner.column, row - view.corner.row});
 }
 
 auto Viewer::pick(int column, int row) -> int {
@@ -469,6 +559,41 @@ auto Viewer::click(int column, int row) -> std::string {
     return atom_label(id);
 }
 
+auto Viewer::select_box(Pixel corner, Pixel opposite) -> int {
+    const std::vector<ImagePoint> points = atom_image_points();
+    const auto left =
+        static_cast<float>(std::min(corner.column, opposite.column));
+    const auto right =
+        static_cast<float>(std::max(corner.column, opposite.column) + 1);
+    const auto top = static_cast<float>(std::min(corner.row, opposite.row));
+    const auto bottom =
+        static_cast<float>(std::max(corner.row, opposite.row) + 1);
+    const auto is_inside = [&](ImagePoint at) {
+        return at.column >= left && at.column <= right && at.row >= top &&
+               at.row <= bottom;
+    };
+    AtomMask& selected = named_[clicked_selection];
+    selected.resize(structure_.atoms.size(), 0);
+    for (std::size_t i = 0; i < structure_.atoms.size(); ++i) {
+        const bool is_hidden =
+            !display_.hidden.empty() && display_.hidden[i] != 0;
+        const std::array<std::uint8_t, representation_count>& styles =
+            display_.atoms[i].style;
+        const bool is_drawn =
+            !is_hidden &&
+            std::any_of(styles.begin(), styles.end(),
+                        [](std::uint8_t style) { return style != 0; });
+        // An atom already taken brought its whole unit with it.
+        if (!is_drawn || selected[i] != 0) continue;
+        if (!is_inside(points[i])) continue;
+        const AtomRange unit = unit_at(static_cast<int>(i));
+        std::fill(selected.begin() + unit.first, selected.begin() + unit.end,
+                  1);
+    }
+    highlight(clicked_selection);
+    return count_selected(selected);
+}
+
 auto Viewer::hover(int column, int row) -> bool {
     const int id = pick_id(column, row);
     return set_hovered(id >= 0 ? unit_at(id) : AtomRange{});
@@ -507,6 +632,7 @@ void Viewer::clear_hover() {
 
 auto Viewer::render(RenderQuality quality) -> const Image& {
     rebuild_scene_if_stale();
+    if (is_grid()) return render_grid(quality);
     if (quality == RenderQuality::full) {
         return renderer_.render(scene_, camera_, settings_);
     }
@@ -519,6 +645,8 @@ void Viewer::rebuild_scene_if_stale() {
     if (is_scene_stale_) {
         scene_ = build_scene(structure_, display_, settings_);
         add_extra_shapes();
+        cell_scenes_.clear();
+        if (is_grid()) split_scene_by_object();
         is_scene_stale_ = false;
         are_marks_stale_ = true;
     }

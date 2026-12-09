@@ -258,6 +258,42 @@ class Viewer:
         """
         return json.loads(self._core.pick_json(column, row))
 
+    def select_box(self, left: int, top: int, right: int, bottom: int) -> int:
+        """Add everything drawn inside a rectangle of the image to "sele".
+
+        Atoms are widened to residues, chains or objects by the `pick_level`
+        setting.
+
+        Returns:
+            The number of atoms "sele" holds afterwards.
+        """
+        return self._core.select_box(left, top, right, bottom)
+
+    def undo(self) -> bool:
+        """Take back the last edit (not view changes); return whether there was one."""
+        return self._core.undo()
+
+    def redo(self) -> bool:
+        """Take back the last undo; return whether there was one."""
+        return self._core.redo()
+
+    def save_undo_point(self) -> None:
+        """Make the state as it is now a step `undo` returns to.
+
+        Edits do this themselves; call it before moving an object
+        (`shift_object`, `turn_object`, `set_object_placement`).
+        """
+        self._core.save_undo_point()
+
+    @property
+    def grid_cells(self) -> list[dict[str, Any]]:
+        """Where each object is drawn when the `layout` setting is "grid".
+
+        One `{name, left, top, width, height}` per object, in pixels; empty in
+        the overlay layout. `viewer.run("set layout, grid")` turns the grid on.
+        """
+        return json.loads(self._core.grid_cells_json())
+
     def hover(self, column: int, row: int) -> bool:
         """Mark what is at a pixel as under the pointer; return whether it changed."""
         return self._core.hover(column, row)

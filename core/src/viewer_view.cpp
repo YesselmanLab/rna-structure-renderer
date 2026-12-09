@@ -132,6 +132,10 @@ void Viewer::zoom(float factor) {
         throw std::invalid_argument("zoom factor must be > 0");
     }
     fit_view_if_unset();
+    if (is_grid()) {
+        grid_zoom_ *= factor;
+        return;
+    }
     camera_.view_radius /= factor;
 }
 
@@ -145,6 +149,7 @@ void Viewer::pan(float pixels_right, float pixels_down) {
 }
 
 void Viewer::reset_view() {
+    grid_zoom_ = 1.0F;
     is_view_unset_ = true;
     rebuild_scene_if_stale();
 }

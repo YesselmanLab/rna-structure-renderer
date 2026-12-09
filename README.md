@@ -61,7 +61,8 @@ viewer.on("hover", (info) => console.log(info?.label));
 viewer.play(12);                               // 20 NMR models = 20 frames
 ```
 
-Drag turns the view, shift-drag slides it, the wheel zooms, a double click resets. Resting the
+Drag turns the view, right-drag or ctrl-drag slides it, shift-drag selects a box, the wheel
+zooms, a double click resets. Resting the
 pointer on something rings it and names it; a click selects it. With Alt held (or
 `viewer.mouseMode = "move"`) the same drags turn and slide the structure under the pointer instead
 of the view. `examples/viewer.html` is a working page with the object list, a PDB ID box, a
@@ -94,6 +95,8 @@ color orange, organic; set stick_radius, 0.5, organic; deselect; zoom pocket`.
 | `bg_color COLOR` · `remove SEL` | background; delete atoms from the structure |
 | `disable SEL` · `enable SEL` | stop drawing atoms, and draw them again exactly as they looked |
 | `delete OBJECT` · `translate [X, Y, Z], OBJECT` · `rotate AXIS, DEGREES, OBJECT` | remove a structure; move one along the screen's axes; turn one about its own center |
+| `undo` · `redo` | take back the last edit, up to 30 steps (edits, not view changes) |
+| `set layout, grid` · `set layout, overlay` | a cell per structure, or all in one view |
 | `zoom SEL` · `center SEL` · `orient SEL` · `turn AXIS, DEGREES` · `reset` | the view |
 | `frame NUMBER` | show a movie frame (from 1) |
 
@@ -118,6 +121,18 @@ background clears the highlight. The `pick_level` setting says what the pointer 
 `viewer.hover(column, row)`, and `pick_info` / `pickAt` for the object, chain, residue, atom and
 position under a pixel.
 
+**Box selection:** a shift-drag draws a box and adds everything drawn inside it to `sele`
+(`select_box` / `selectBox` from code), widened by `pick_level` like a click.
+
+**Undo:** every edit (adding or deleting a structure, removing atoms, show, hide, color, sizes,
+settings, moving a structure) is a step `undo` takes back and `redo` restores: Cmd/Ctrl+Z and
+Shift+Cmd/Ctrl+Z in a page, `viewer.undo()` from code. Moving the view is not an edit.
+
+**Grid:** `set layout, grid` (the G key in a page, `viewer.setLayout("grid")`) draws every
+structure in its own cell, fitted to it, with its name; all cells turn and zoom together, and
+hovering, clicking and box selection work in each. `grid_cells` / `gridCells()` gives the cells'
+rectangles. Shapes an application added are not drawn in the grid.
+
 An application can add its own **shapes** to the scene, in named groups it replaces as a whole:
 
 ```js
@@ -132,8 +147,10 @@ const { x, y } = viewer.project([10, 0, 0]);   // CSS pixels, for a label laid o
 
 Shapes are lit, outlined and depth-sorted with the atoms, and a `tag` makes one pickable.
 
-In a page the viewer draws at most once per painted frame however many calls are made, renders
-drags at reduced resolution on large canvases and follows the canvas's size with `autoResize`.
+In a page the viewer draws at most once per painted frame however many calls are made and follows
+the canvas's size with `autoResize`. Turning and hovering keep full quality whenever a full frame
+takes under 34 ms; only above that are moving frames drawn with less antialiasing, and smaller
+only if that is still too slow. The full-quality frame returns 120 ms after movement stops.
 Events: `change`, `click`, `hover`, `move`, `frame` through `viewer.on(type, handler)`.
 
 ## Movies
@@ -213,9 +230,9 @@ python -m pytest                             # Python layer
 - Perspective is applied per shape, which is exact enough for narrow fields of view but not for a
   wide-angle camera inside a structure.
 - Editing changes what is drawn, moves objects and deletes atoms; it cannot yet write the result
-  back to a file, mutate residues or build new ones, and there is no undo.
-- The browser build runs on one thread: a frame costs about 30 ms at 800 x 600. Larger canvases
-  stay smooth by drawing drags smaller and by using one sample per pixel past 6 million samples.
+  back to a file, mutate residues or build new ones.
+- The browser build runs on one thread: a frame costs about 30 ms at 800 x 600. On canvases too
+  large for that, moving frames lose antialiasing or size until movement stops.
 - Loading by PDB ID is done by Python and JavaScript (the C++ core and the command line have no
   networking); bonds between frames are those of the first frame.
 - No surfaces, labels, hydrogen-bond or base-pair annotations, or protein ribbons (protein

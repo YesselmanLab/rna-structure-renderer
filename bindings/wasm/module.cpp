@@ -163,6 +163,15 @@ EMSCRIPTEN_BINDINGS(rna_structure_renderer) {
         .function("pickJson", &Viewer::pick_json)
         .function("click", &Viewer::click)
         .function("hover", &Viewer::hover)
+        .function(
+            "selectBox",
+            +[](Viewer& viewer, int left, int top, int right, int bottom) {
+                return viewer.select_box({left, top}, {right, bottom});
+            })
+        .function("gridCellsJson", &Viewer::grid_cells_json)
+        .function("saveUndoPoint", &Viewer::save_undo_point)
+        .function("undo", &Viewer::undo)
+        .function("redo", &Viewer::redo)
         .function("hoverAtoms",
                   optional_override([](Viewer& viewer, Text atoms) {
                       viewer.hover_atoms(atoms);

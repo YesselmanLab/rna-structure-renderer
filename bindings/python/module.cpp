@@ -94,6 +94,14 @@ PYBIND11_MODULE(_core, module) {
         .def("pick_json", &Viewer::pick_json)
         .def("atom_json", &Viewer::atom_json)
         .def("hover", &Viewer::hover)
+        .def("select_box",
+             [](Viewer& viewer, int left, int top, int right, int bottom) {
+                 return viewer.select_box({left, top}, {right, bottom});
+             })
+        .def("grid_cells_json", &Viewer::grid_cells_json)
+        .def("save_undo_point", &Viewer::save_undo_point)
+        .def("undo", &Viewer::undo)
+        .def("redo", &Viewer::redo)
         .def("hover_atoms",
              [](Viewer& viewer, Text atoms) { viewer.hover_atoms(atoms); })
         .def("clear_hover", &Viewer::clear_hover)

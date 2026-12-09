@@ -66,6 +66,12 @@
     </select>
     <label class="row"><input id="move" type="checkbox"> drags move structures</label>
   </div>
+  <div class="row">
+    <button id="undo" type="button" title="Cmd/Ctrl+Z">Undo</button>
+    <button id="redo" type="button" title="Shift+Cmd/Ctrl+Z">Redo</button>
+    <label class="row" title="G"><input id="grid" type="checkbox"> grid: a cell per structure</label>
+  </div>
+  <small>Shift-drag draws a selection box. Right-drag slides the view.</small>
   <form id="command" class="row">
     <input id="command-text" type="text" spellcheck="false" autocomplete="off"
            placeholder="color red, resi 20-30 and not backbone">
@@ -118,6 +124,7 @@ function applySettingsText() {
     status.className = "";
     status.textContent = `${canvas.width} x ${canvas.height} px, frame ${(performance.now() - started).toFixed(0)} ms`;
     pickLevel.value = viewer.getSettings().pick_level;
+    gridBox.checked = viewer.layout === "grid";
   } catch (error) {
     status.className = "error";
     status.textContent = error.message;
@@ -137,6 +144,10 @@ for (const [name, settings] of Object.entries(PRESETS)) {
 }
 settingsBox.addEventListener("input", applySettingsText);
 pickLevel.addEventListener("change", () => viewer.run(`set pick_level, ${pickLevel.value}`));
+const gridBox = document.getElementById("grid");
+gridBox.addEventListener("change", () => viewer.setLayout(gridBox.checked ? "grid" : "overlay"));
+document.getElementById("undo").addEventListener("click", () => viewer.undo());
+document.getElementById("redo").addEventListener("click", () => viewer.redo());
 document.getElementById("move").addEventListener("change", (event) => {
   viewer.mouseMode = event.target.checked ? "move" : "view";
 });
@@ -166,6 +177,7 @@ function showMovieBar() {
 }
 viewer.on("frame", showFrame);
 viewer.on("change", showMovieBar);
+viewer.on("change", () => { gridBox.checked = viewer.layout === "grid"; });
 frameSlider.addEventListener("input", () => viewer.setFrame(Number(frameSlider.value)));
 playButton.addEventListener("click", () => {
   if (viewer.isPlaying) viewer.stop(); else viewer.play(12);

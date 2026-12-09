@@ -37,6 +37,9 @@
  *                               turn an object about its own center; AXIS
  *                               is x, y or z of the screen
  *
+ *   undo                        take back the last edit (not view changes)
+ *   redo                        take back the last undo
+ *
  *   zoom [SELECTION]            center on the atoms and fit them
  *   center [SELECTION]          center on the atoms
  *   orient [SELECTION]          longest dimension left to right, then zoom

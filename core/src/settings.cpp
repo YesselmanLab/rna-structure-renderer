@@ -102,6 +102,7 @@ void visit_fields(Visitor& visitor, Settings& settings) {
     visitor.field("selection_highlight", settings.selection_highlight);
     visitor.field("hover_highlight", settings.hover_highlight);
     visitor.field("pick_level", settings.pick_level);
+    visitor.field("layout", settings.layout);
     visitor.field("palette", settings.palette);
     visitor.field("styles", settings.styles);
 }
@@ -133,6 +134,10 @@ auto enum_names(BaseStyle /*tag*/) -> EnumNames<BaseStyle> {
     return {{"none", BaseStyle::none},
             {"ladder", BaseStyle::ladder},
             {"slab", BaseStyle::slab}};
+}
+
+auto enum_names(Layout /*tag*/) -> EnumNames<Layout> {
+    return {{"overlay", Layout::overlay}, {"grid", Layout::grid}};
 }
 
 auto enum_names(PickLevel /*tag*/) -> EnumNames<PickLevel> {

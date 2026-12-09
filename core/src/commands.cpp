@@ -164,6 +164,7 @@ auto enable(Viewer& viewer, const Arguments& arguments) -> std::string {
 
 auto translate(Viewer& viewer, const Arguments& arguments) -> std::string {
     const Vec3 offset = to_vector(required(arguments, 0, "a vector [x, y, z]"));
+    viewer.save_undo_point();
     viewer.shift_object(required(arguments, 1, "an object"), offset);
     return "";
 }
@@ -172,9 +173,18 @@ auto rotate(Viewer& viewer, const Arguments& arguments) -> std::string {
     const std::string_view axis = required(arguments, 0, "an axis: x, y or z");
     const float degrees =
         to_number(required(arguments, 1, "an angle"), "an angle in degrees");
-    viewer.turn_object(required(arguments, 2, "an object"),
-                       turn_about(axis, degrees));
+    const Vec3 turn = turn_about(axis, degrees);
+    viewer.save_undo_point();
+    viewer.turn_object(required(arguments, 2, "an object"), turn);
     return "";
+}
+
+auto undo(Viewer& viewer, const Arguments& /*arguments*/) -> std::string {
+    return viewer.undo() ? "" : "nothing to undo";
+}
+
+auto redo(Viewer& viewer, const Arguments& /*arguments*/) -> std::string {
+    return viewer.redo() ? "" : "nothing to redo";
 }
 
 auto count_atoms(Viewer& viewer, const Arguments& arguments) -> std::string {
@@ -199,9 +209,7 @@ auto hide(Viewer& viewer, const Arguments& arguments) -> std::string {
 auto show_as(Viewer& viewer, const Arguments& arguments) -> std::string {
     const Representation representation =
         representation_named(required(arguments, 0, "a representation"));
-    const std::string_view expression = argument_or(arguments, 1, "all");
-    viewer.hide(std::nullopt, expression);
-    viewer.show(representation, expression);
+    viewer.show_only(representation, argument_or(arguments, 1, "all"));
     return "";
 }
 
@@ -279,7 +287,9 @@ struct Command {
     std::string (*run)(Viewer&, const Arguments&);
 };
 
-constexpr std::array<Command, 25> command_table = {{
+constexpr std::array<Command, 27> command_table = {{
+    {"undo", 1, undo},
+    {"redo", 1, redo},
     {"select", 2, select},
     {"deselect", 1, deselect},
     {"delete", 1, delete_named},

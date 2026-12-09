@@ -230,6 +230,9 @@ public:
     /** Draws the selected atoms in a representation, on top of what shows. */
     void show(Representation representation, std::string_view expression);
 
+    /** Draws the selected atoms in one representation only (PyMOL's `as`). */
+    void show_only(Representation representation, std::string_view expression);
+
     /** Hides one representation of the selected atoms, or all of them. */
     void hide(std::optional<Representation> representation,
               std::string_view expression);
@@ -257,6 +260,40 @@ public:
      * @return The number of atoms deleted.
      */
     auto remove(std::string_view expression) -> int;
+
+    /**
+     * Returns where each object is drawn when the `layout` setting is
+     * "grid", for an application to write names over the cells:
+     * `[{"name", "left", "top", "width", "height"}, ...]` in pixels, or `[]`
+     * in the overlay layout. In the grid every object is fitted to its own
+     * cell and all turn and zoom together; sliding the view does nothing and
+     * shapes added with set_shapes() are not drawn.
+     */
+    [[nodiscard]] auto grid_cells_json() -> std::string;
+
+    /*-----------------------------------------------------------------------
+     *  Undo
+     *----------------------------------------------------------------------*/
+
+    /**
+     * Remembers the structures, their display, the selections and the
+     * settings as they are now, for undo() to return to. The editing
+     * functions (add_structure, delete_named, remove, show, hide, disable,
+     * enable, color, set_option, set_settings_json) call it themselves.
+     * The functions that move an object do not, because a drag calls them
+     * many times: call this once before a move. The last 30 points are kept.
+     */
+    void save_undo_point();
+
+    /**
+     * Returns to the last undo point. The view and image size stay.
+     *
+     * @return Whether there was one.
+     */
+    auto undo() -> bool;
+
+    /** Takes back the last undo(); returns whether there was one. */
+    auto redo() -> bool;
 
     /**
      * Runs PyMOL-style commands; see commands.hpp for the list.
@@ -301,6 +338,17 @@ public:
      * @return The clicked atom's label, or "" for anything else.
      */
     auto click(int column, int row) -> std::string;
+
+    /**
+     * Adds everything drawn inside a rectangle of the image to the
+     * selection "sele": every atom whose center lies in it, widened to its
+     * residue, chain or object by `pick_level`. Atoms behind others count.
+     *
+     * @param corner   One corner of the rectangle.
+     * @param opposite The opposite corner, in any order.
+     * @return The number of atoms "sele" holds afterwards.
+     */
+    auto select_box(Pixel corner, Pixel opposite) -> int;
 
     /**
      * Marks what is under the pointer (by `pick_level`) with the hover
@@ -372,6 +420,33 @@ public:
     auto render(RenderQuality quality = RenderQuality::full) -> const Image&;
 
 private:
+    /** Everything undo() restores. */
+    struct Snapshot {
+        Structure structure;
+        Settings settings;
+        Display display;
+        NamedSelections named;
+        int frame = 0;
+    };
+
+    /** How one cell of the grid is drawn, and where it goes in the image. */
+    struct CellView {
+        Camera camera;
+        Settings settings;
+        Pixel corner;
+    };
+
+    [[nodiscard]] auto is_grid() const -> bool;
+    void split_scene_by_object();
+    [[nodiscard]] auto cell_view(std::size_t index) const -> CellView;
+    [[nodiscard]] auto cell_at(Pixel pixel) const -> int;
+    auto render_grid(RenderQuality quality) -> const Image&;
+    void paste_cell(const Image& cell, Pixel corner);
+    [[nodiscard]] auto atom_image_points() -> std::vector<ImagePoint>;
+    [[nodiscard]] auto snapshot() const -> Snapshot;
+    void apply_option(std::string_view key, std::string_view value,
+                      std::string_view expression);
+    void restore(Snapshot&& saved);
     [[nodiscard]] auto mask_of(std::string_view expression) const -> AtomMask;
     [[nodiscard]] auto object_named(std::string_view name) -> Object&;
     [[nodiscard]] auto object_named(std::string_view name) const
@@ -397,7 +472,14 @@ private:
     Scene scene_;
     Camera camera_;
     Renderer renderer_;
+    /** In the grid layout: the shapes of each object, and their image. */
+    std::vector<Scene> cell_scenes_;
+    Renderer cell_renderer_;
+    Image grid_image_;
+    float grid_zoom_ = 1.0F;
     AtomRange hovered_range_;
+    std::vector<Snapshot> undo_points_;
+    std::vector<Snapshot> redo_points_;
     int frame_ = 0;
     bool is_scene_stale_ = true;
     bool are_marks_stale_ = true;
